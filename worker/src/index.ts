@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { renderStatusPage } from "./ui";
 
 export interface Env {
   PAIR: DurableObjectNamespace<Pair>;
@@ -13,6 +14,17 @@ const FORWARDED = new Set(["event", "ack"]);
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+
+    // Halaman status sederhana (tanpa data perangkat) + health check untuk UI.
+    if (req.method === "GET" && url.pathname === "/") {
+      return new Response(renderStatusPage(url.origin), {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/health") {
+      return Response.json({ ok: true, ts: Date.now() }, { headers: { "cache-control": "no-store" } });
+    }
+
     if (url.pathname !== "/v1/ws") return new Response("not found", { status: 404 });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
 
