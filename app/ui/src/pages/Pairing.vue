@@ -30,7 +30,10 @@ async function scan() {
   try { await apply(await scanQr()); } catch (e) { if (String(e) !== "cancelled") toast(String(e)); }
 }
 async function remove(m) {
-  if (!(await ask(`Keluarkan ${memberName(m)}?`, "Perangkat itu harus memindai QR lagi untuk bergabung.", "Keluarkan"))) return;
+  const text = m.main
+    ? "Ini perangkat utama yang sedang offline (mis. HP hilang atau instalasi lama). Perangkat tertua berikutnya jadi utama."
+    : "Perangkat itu harus memindai QR lagi untuk bergabung.";
+  if (!(await ask(`Keluarkan ${memberName(m)}?`, text, "Keluarkan"))) return;
   try { await invoke("remove_member", { deviceId: m.device_id }); toast(`${memberName(m)} dikeluarkan`); } catch (e) { toast(String(e)); }
 }
 async function leave() {
@@ -67,7 +70,7 @@ onUnmounted(() => clearInterval(tick));
         <span class="peer-phone sm"><IconDeviceMobile /></span>
         <span class="rt"><b>{{ memberName(m) }}</b><small>{{ m.main ? "Utama · " : "" }}{{ m.device_id }} · {{ m.online ? "online" : `terakhir ${ago(m.seen_at)}` }}</small><small v-if="m.key_changed" class="fp bad">Kunci berubah: pesan dihentikan. Keluarkan lalu undang ulang.</small><small v-else-if="m.fingerprint" class="fp">Kunci {{ m.fingerprint }}</small></span>
         <span class="pill" :class="{ muted: !m.online }">{{ m.online ? "Online" : "Offline" }}</span>
-        <button v-if="!m.main" class="icon-btn" :aria-label="`Keluarkan ${memberName(m)}`" @click="remove(m)"><IconTrash /></button>
+        <button v-if="!m.main || !m.online" class="icon-btn" :aria-label="`Keluarkan ${memberName(m)}`" @click="remove(m)"><IconTrash /></button>
         <span v-else class="icon-btn" title="Perangkat utama tidak bisa dikeluarkan"><IconCrown /></span>
       </div>
     </div>

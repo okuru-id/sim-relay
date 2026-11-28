@@ -7,6 +7,10 @@ Kotlin and Rust talk through files in the app data dir: `sms_spool/*.json`, `sim
 `loc.json` (a fix), `dev.json` (battery/network, written every minute by `Core.writeStatus()`).
 The Rust relay core runs once per process and does not need the UI: `RelayService` starts it through JNI (`Core.kt` → `src/android.rs`),
 including after reboot/app update (`BootReceiver.kt`) and when Android restarts the sticky service. New-SMS notifications are posted by `Core.notifySms()`, SOS by `notifySos()`, other alerts by `notifyAlert()`.
+Android Auto Backup (`res/xml/backup_rules.xml`, `data_extraction_rules.xml`) keeps settings/token, `device.key`, pins,
+SIM targets, places and the database, so a reinstall rejoins the same group (Google backup must be on). Test: `adb shell bmgr backupnow app.simrelay`.
+Desktop (Linux) keeps the same files in `~/.local/share/app.simrelay/`; the `.deb` has no maintainer scripts, so
+`apt remove`/`purge` and reinstalling leave it untouched. Moving to another PC = copy that folder (while the app is closed).
 `Watchdog.kt` (inexact 15-minute alarm) restarts the service if the OS/OEM killed it.
 
 **E2EE** (`src/crypto.rs`): every event goes to the relay as `{type:"event", event_id, to, c}`, where `c` =
@@ -36,8 +40,8 @@ cargo tauri android dev                                    # emulator/device
 | `list_inbox` | – | `[{ event_id, sender, body, sim_label, at, read }]`, newest first (kept 7 days). Besides SMS, `sim_label` `SOS`, `Baterai`, `Sistem` (member offline/back), `Tempat` (arrived/left a place) |
 | `list_sent` | – | SMS this phone forwarded: `[{ event_id, sender, body, at, status }]`, `status` = `pending`/`delivered`/`expired` |
 | `mark_inbox_read` | – | `()` |
-| `list_sims` | – | `{ permission, sims: [{ sub_id, slot, label, carrier }], target }` |
-| `set_target_sim` | `{ subId }` (`null` = none) | `()`. No target = nothing is forwarded |
+| `list_sims` | – | `{ permission, sims: [{ sub_id, slot, label, carrier }], targets: [sub_id] }` |
+| `set_target_sims` | `{ subIds }` (`[]` = none) | `()`; SMS of every listed SIM is forwarded (`sms_target.json` `{"sub_ids":[…]}`) |
 | `clear_local_data` | – | `()`; empties inbox and outbox |
 | `invite` | – | QR text `{"t":"simrelay-join","v":2,"u":<relay url>,"k":<one-time code>}` for a new device (10 min) |
 | `apply_qr` | `{ text }` | `"joining"`: status-page key (needs URL set) or a member's invite QR; joins and stores the token |

@@ -49,7 +49,6 @@ export function ago(ms) {
 }
 export const hhmm = (ms) => new Date(ms).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 const isOtp = (s) => /\b(otp|kode|code|verifikasi|verification)\b/i.test(s) || /\b\d{4,8}\b/.test(s);
-export const maskOtp = (s) => s.replace(/\b\d{4,8}\b/g, "******"); // PRD: OTP masked by default
 
 let toastTimer;
 // In-app replacement for window.confirm(); resolves true/false.
@@ -202,6 +201,11 @@ export function boot() {
     if (m.type === "error" && m.message) toast(m.message);
   });
   T.event.listen("inbox-new", (e) => onInboxNew(e.payload));
+  // Left/switched group: drop the old members' status + location.
+  T.event.listen("group-reset", () => {
+    invoke("get_statuses").then((v) => (state.statuses = v)).catch(() => {});
+    invoke("get_locations").then((l) => (state.locations = l)).catch(() => {});
+  });
   T.event.listen("dev-status", (e) => (state.statuses = { ...state.statuses, [e.payload.device_id]: e.payload.status }));
   invoke("get_statuses").then((v) => (state.statuses = v)).catch(() => {});
   invoke("get_places").then((v) => (state.places = v)).catch(() => {});

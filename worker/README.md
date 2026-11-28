@@ -34,7 +34,7 @@ Halaman ini memanggil `GET /v1/health` (JSON `{ ok, ts }`) tiap 10 detik. Tidak 
 
 ## Handshake (grup keluarga, banyak perangkat)
 
-Satu deployment = satu grup. Header:
+Satu deployment bisa banyak grup: tiap scan QR halaman membuat grup baru (satu Durable Object per grup), QR undangan bergabung ke grup pengundang. Token berbentuk `<gid>.<rahasia>` (token lama tanpa gid = grup awal `pair`). Header:
 - `x-device-id` — pengenal perangkat (`[A-Za-z0-9_-]{1,64}`), dipakai sebagai tag socket.
 - `x-token` — token perangkat dari `welcome` sebelumnya; dipakai untuk semua reconnect.
 - `x-key` — kunci **gabung**: kunci bergilir dari QR halaman `/` (jendela berjalan + 1 sebelumnya),

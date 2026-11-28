@@ -63,6 +63,9 @@ pub struct Settings {
     /// "Jeda": nothing is shared (SMS, location, status) until resumed. SOS still works.
     #[serde(default)]
     pub paused: bool,
+    /// Left the group while offline: tell the relay (`remove` self) on the next connect.
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 /// Another device of the family group, as reported by the relay (`members`).
@@ -222,6 +225,36 @@ impl Relay {
         std::fs::write(self.dir.join(file), serde_json::to_vec(v).unwrap()).ok();
     }
 
+    /// Drops everything that belongs to the current group (members, main flag, key pins,
+    /// other members' status/location, alert state) so a new group starts clean.
+    fn forget_group(&self) {
+        let me = self.settings.lock().unwrap().device_id.clone();
+        std::fs::remove_file(self.dir.join("members.json")).ok();
+        self.pins.lock().unwrap().clear();
+        std::fs::remove_file(self.dir.join("pins.json")).ok();
+        {
+            let mut m = self.statuses.lock().unwrap();
+            m.retain(|k, _| k == &me);
+            self.write_json("statuses.json", &*m);
+        }
+        {
+            let mut l = self.locations.lock().unwrap();
+            l.retain(|k, _| k == &me);
+            self.write_json("locations.json", &*l);
+        }
+        {
+            let mut a = self.alerts.lock().unwrap();
+            a.missing.clear();
+            a.geo.clear();
+            self.write_json("alerts.json", &*a);
+        }
+        self.set_status(|st| {
+            st.members.clear();
+            st.is_main = false;
+        });
+        self.emit("group-reset", json!({}));
+    }
+
     /// Connects the UI: from now on status/messages are pushed to it.
     pub fn attach(&self, app: AppHandle) {
         *self.app.lock().unwrap() = Some(app);
@@ -257,8 +290,8 @@ impl Relay {
         let mut s = self.settings.lock().unwrap().clone();
         if s.device_id != id || s.relay_url != relay_url.trim() {
             s.token.clear(); // the token and member list belong to the old id/relay
-            std::fs::remove_file(self.dir.join("members.json")).ok();
-            self.set_status(|st| st.members.clear());
+            s.leaving = false;
+            self.forget_group();
         }
         s.relay_url = relay_url.trim().into();
         s.device_id = id.into();
@@ -272,7 +305,8 @@ impl Relay {
             t.abort();
         }
         *self.tx.lock().unwrap() = None;
-        let (outbox, joined) = (self.db.outbox_count(), !self.settings.lock().unwrap().token.is_empty());
+        let joined = { let s = self.settings.lock().unwrap(); !s.token.is_empty() && !s.leaving };
+        let outbox = self.db.outbox_count();
         self.set_status(|s| {
             s.connected = false;
             s.last_error = None;
@@ -337,11 +371,11 @@ impl Relay {
             let paused = self.settings.lock().unwrap().paused;
             if let Some(sms) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<SpooledSms>(&b).ok()).filter(|_| !paused) {
                 let id = event_id();
-                self.db.sent_add(&id, &sms.sender, &mask_otp(&sms.body), sms.at);
+                self.db.sent_add(&id, &sms.sender, &sms.body, sms.at);
                 for r in &to {
                     let mut payload = json!({
                         "type": "event", "event_id": id, "event_type": "sms",
-                        "sender": sms.sender, "body": mask_otp(&sms.body), "at": sms.at, "sim_label": sms.sim_label,
+                        "sender": sms.sender, "body": sms.body, "at": sms.at, "sim_label": sms.sim_label,
                     });
                     if !r.is_empty() {
                         payload["to"] = json!(r);
@@ -421,15 +455,16 @@ impl Relay {
         }
     }
 
-    /// `true` target SIM present, `false` chosen but gone (swapped/removed: forwarding stops),
+    /// `true` every target SIM present, `false` one is gone (swapped/removed: its SMS stop),
     /// `null` no target chosen or SIM list unknown.
     fn target_sim_state(&self) -> Value {
-        let target: Value = read_json(&self.dir, "sms_target.json");
+        let targets = target_sims(&self.dir);
         let sims: Value = read_json(&self.dir, "sims.json");
-        match (target["sub_id"].as_i64(), sims["permission"].as_bool()) {
-            (Some(t), Some(true)) => json!(sims["sims"].as_array().is_some_and(|a| a.iter().any(|x| x["sub_id"].as_i64() == Some(t)))),
-            _ => Value::Null,
+        if targets.is_empty() || sims["permission"] != true {
+            return Value::Null;
         }
+        let present = |t: i64| sims["sims"].as_array().is_some_and(|a| a.iter().any(|x| x["sub_id"].as_i64() == Some(t)));
+        json!(targets.iter().all(|&t| present(t)))
     }
 
     fn store_status(&self, device_id: &str, st: Value) {
@@ -706,12 +741,17 @@ impl Relay {
     pub fn remove_member(self: &Arc<Self>, device_id: &str) -> Result<(), String> {
         let sent = self.send(json!({"type": "remove", "device_id": device_id}).to_string());
         if device_id == self.settings.lock().unwrap().device_id {
-            // Leaving works offline too: forget the token locally either way.
+            // Offline: keep the token so the next connect can tell the relay, then drop it.
             let mut s = self.settings.lock().unwrap().clone();
-            s.token.clear();
+            if sent.is_ok() {
+                s.token.clear();
+            } else {
+                s.leaving = true;
+            }
+            s.relay_key.clear();
             self.write_settings(s)?;
-            std::fs::remove_file(self.dir.join("members.json")).ok();
-            self.set_status(|s| s.members.clear());
+            self.forget_group();
+            self.set_status(|st| st.joined = false);
             // Give the socket a moment to deliver `remove`, otherwise the others only see us offline.
             let me = self.clone();
             let wait = if sent.is_ok() { Duration::from_millis(1500) } else { Duration::ZERO };
@@ -741,10 +781,21 @@ impl Relay {
             }
             let url = normalize_url(url);
             validate_url(&url)?;
+            if url != s.relay_url {
+                // Another relay = another group: the old token and members don't apply there.
+                s.token.clear();
+                s.leaving = false;
+                self.forget_group();
+            }
             s.relay_url = url;
             s.relay_key = code.into();
         }
-        // The key is tried first; the old token stays as fallback if the key turns out stale.
+        // Every scan joins a (possibly new) group: leave the current one on the relay first
+        // (pending leave runs with the old token, then the key is used), so no ghost stays behind.
+        if !s.token.is_empty() {
+            s.leaving = true;
+            self.forget_group();
+        }
         self.write_settings(s)?;
         self.restart();
         Ok("joining")
@@ -773,11 +824,12 @@ impl Relay {
     }
 
     async fn connect_once(&self) -> Result<(), String> {
-        let Settings { relay_url, device_id, name, relay_key, token, .. } = self.settings.lock().unwrap().clone();
+        let Settings { relay_url, device_id, name, relay_key, token, leaving, .. } = self.settings.lock().unwrap().clone();
         let mut req = relay_url.as_str().into_client_request().map_err(|_| "URL tidak valid".to_string())?;
         let h = req.headers_mut();
         h.insert("x-device-id", device_id.parse().map_err(|_| "Device ID tidak valid")?);
-        let joining = !relay_key.is_empty();
+        // A pending leave goes first, with the old token; the new key is used right after.
+        let joining = !relay_key.is_empty() && !leaving;
         if joining {
             h.insert("x-key", relay_key.parse().map_err(|_| "Kunci tidak valid")?);
         } else if !token.is_empty() {
@@ -801,16 +853,25 @@ impl Relay {
                     // Token rejected (removed from the group): forget membership so the UI asks for a QR.
                     let mut s = self.settings.lock().unwrap().clone();
                     s.token.clear();
+                    s.leaving = false;
                     let _ = self.write_settings(s);
-                    std::fs::remove_file(self.dir.join("members.json")).ok();
-                    self.set_status(|st| {
-                        st.joined = false;
-                        st.members.clear();
-                    });
+                    self.forget_group();
+                    self.set_status(|st| st.joined = false);
                 }
                 describe(e, !joining)
             })?;
         let (mut sink, mut stream) = ws.split();
+        if leaving {
+            sink.send(Message::text(json!({"type": "remove", "device_id": device_id}).to_string()))
+                .await
+                .map_err(|e| describe(e, true))?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            let mut s = self.settings.lock().unwrap().clone();
+            s.token.clear();
+            s.leaving = false;
+            let _ = self.write_settings(s);
+            return Ok(());
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         *self.tx.lock().unwrap() = Some(tx);
         self.set_status(|s| {
@@ -828,7 +889,13 @@ impl Relay {
                 msg = tokio::time::timeout(READ_TIMEOUT, stream.next()) => match msg {
                     Err(_) => return Err("Tidak ada respons dari relay".into()),
                     Ok(Some(Ok(Message::Close(Some(f))))) if u16::from(f.code) == 4001 => {
-                        return Err("Perangkat ini dikeluarkan dari grup".into())
+                        let mut s = self.settings.lock().unwrap().clone();
+                        s.token.clear();
+                        s.leaving = false;
+                        let _ = self.write_settings(s);
+                        self.forget_group();
+                        self.set_status(|st| st.joined = false);
+                        return Err("Perangkat ini dikeluarkan dari grup".into());
                     }
                     Ok(None) | Ok(Some(Ok(Message::Close(_)))) => return Ok(()),
                     Ok(Some(Err(e))) => return Err(describe(e, true)),
@@ -1052,6 +1119,15 @@ fn linux_status() -> Option<Value> {
     Some(st)
 }
 
+/// Forwarded SIMs from `sms_target.json` (`{"sub_ids":[…]}`, or the older `{"sub_id":n}`).
+pub fn target_sims(dir: &std::path::Path) -> Vec<i64> {
+    let t: Value = read_json(dir, "sms_target.json");
+    match t["sub_ids"].as_array() {
+        Some(a) => a.iter().filter_map(Value::as_i64).collect(),
+        None => t["sub_id"].as_i64().into_iter().collect(),
+    }
+}
+
 /// Great-circle distance in metres.
 pub fn distance_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
@@ -1101,41 +1177,6 @@ pub fn validate_url(url: &str) -> Result<(), String> {
     url.into_client_request().map(|_| ()).map_err(|_| "URL tidak valid".into())
 }
 
-/// PRD §6: OTP masked by default before it leaves the device. Masks standalone 4–8 digit runs
-/// in messages that look like OTP/verification codes.
-pub fn mask_otp(body: &str) -> String {
-    let lower = body.to_lowercase();
-    let looks_otp = ["otp", "kode", "code", "verifikasi", "verification", "pin", "token", "password", "sandi"]
-        .iter()
-        .any(|k| lower.contains(k));
-    if !looks_otp {
-        return body.into();
-    }
-    let chars: Vec<char> = body.chars().collect();
-    let mut out = String::with_capacity(body.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            let len = i - start;
-            let before_ok = start == 0 || !chars[start - 1].is_alphanumeric();
-            let after_ok = i == chars.len() || !chars[i].is_alphanumeric();
-            if (4..=8).contains(&len) && before_ok && after_ok {
-                out.push_str("******");
-            } else {
-                out.extend(&chars[start..i]);
-            }
-        } else {
-            out.push(chars[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
 fn describe(e: tungstenite::Error, had_token: bool) -> String {
     match e {
         tungstenite::Error::Http(r) if r.status() == 401 && had_token => "401: perangkat tidak lagi terdaftar, pindai QR untuk bergabung lagi".into(),
@@ -1177,7 +1218,7 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{distance_m, mask_otp, normalize_url};
+    use super::{distance_m, normalize_url};
 
     /// Two devices against a local relay (`wrangler dev`): join, invite, forward an SMS, check
     /// it arrives decrypted and the sender's copy is acked. Run with
@@ -1213,7 +1254,7 @@ mod tests {
         wait("B sees A", &|| b.status.lock().unwrap().members.iter().any(|m| m.device_id == "dev-a" && m.online && !m.fingerprint.is_empty()));
         wait("A sees B", &|| a.status.lock().unwrap().members.iter().any(|m| m.device_id == "dev-b" && m.online));
         std::fs::write(tmp.join("b/sms_spool/1.json"), r#"{"sender":"BANK","body":"Kode OTP 123456","at":1,"sim_label":"SIM 1"}"#).unwrap();
-        wait("A got SMS", &|| a.db.inbox_list().iter().any(|i| i.sender == "BANK" && i.body == "Kode OTP ******"));
+        wait("A got SMS", &|| a.db.inbox_list().iter().any(|i| i.sender == "BANK" && i.body == "Kode OTP 123456"));
         wait("B acked", &|| b.db.outbox_count() == 0 && b.db.sent_list().first().is_some_and(|s| s["status"] == "delivered"));
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -1240,14 +1281,5 @@ mod tests {
         }
         assert_eq!(normalize_url("http://10.0.2.2:8787"), "ws://10.0.2.2:8787/v1/ws");
         assert_eq!(normalize_url(""), "");
-    }
-
-    #[test]
-    fn masks_only_otp_like_messages() {
-        assert_eq!(mask_otp("OTP: 482913 untuk verifikasi. Berlaku 5 menit."), "OTP: ****** untuk verifikasi. Berlaku 5 menit.");
-        assert_eq!(mask_otp("Kode 1234, jangan bagikan"), "Kode ******, jangan bagikan");
-        assert_eq!(mask_otp("Paket 10 GB aktif sampai 2026"), "Paket 10 GB aktif sampai 2026");
-        assert_eq!(mask_otp("Your code is A1234B"), "Your code is A1234B");
-        assert_eq!(mask_otp("Kode 123 456789012"), "Kode 123 456789012");
     }
 }

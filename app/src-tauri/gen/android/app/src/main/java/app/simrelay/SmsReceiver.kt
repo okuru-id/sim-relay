@@ -10,23 +10,24 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Forwards new SMS from the chosen SIM only (PRD F02/F03). Fail-closed: no target SIM chosen,
- * unknown subscription, or a different SIM means the SMS is ignored. Never logs SMS content.
+ * Forwards new SMS from the chosen SIMs only (PRD F02/F03; one or more). Fail-closed: no target
+ * SIM chosen, unknown subscription, or another SIM means the SMS is ignored. Never logs SMS content.
  *
- * The message is written to `sms_spool/` in app storage; the Rust core picks it up, masks OTP,
- * stores it in the outbox and sends it when the peer is online.
+ * The message is written to `sms_spool/` in app storage; the Rust core picks it up, stores it
+ * in the outbox and sends it (end-to-end encrypted) when members are online.
  */
 class SmsReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
     val dir = File(context.applicationInfo.dataDir)
 
-    val target = targetSubId(dir) ?: return
+    val targets = targetSubIds(dir)
+    if (targets.isEmpty()) return
     val subId = intent.getIntExtra(
       SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
       intent.getIntExtra("subscription", SubscriptionManager.INVALID_SUBSCRIPTION_ID),
     )
-    if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID || subId != target) return
+    if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID || subId !in targets) return
 
     val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
     if (parts.isEmpty()) return
@@ -42,10 +43,13 @@ class SmsReceiver : BroadcastReceiver() {
     }
   }
 
-  private fun targetSubId(dir: File): Int? = try {
-    JSONObject(File(dir, "sms_target.json").readText()).getInt("sub_id")
+  /** `{"sub_ids":[…]}`; the older single-SIM `{"sub_id":n}` still counts. */
+  private fun targetSubIds(dir: File): Set<Int> = try {
+    val o = JSONObject(File(dir, "sms_target.json").readText())
+    o.optJSONArray("sub_ids")?.let { a -> (0 until a.length()).map { a.getInt(it) }.toSet() }
+      ?: setOf(o.getInt("sub_id"))
   } catch (_: Exception) {
-    null
+    emptySet()
   }
 
   /** Write-then-rename so the Rust side never reads a half-written file. */

@@ -19,7 +19,13 @@ if [ -n "$INSTALL" ]; then
   [ -z "$DEVICES" ] && { echo "Tidak ada device Android terhubung (cek: adb devices)"; exit 1; }
   for d in $DEVICES; do
     echo "Installing $APK -> $d"
-    "$ADB" -s "$d" install -r "$APK"
-    "$ADB" -s "$d" shell monkey -p app.simrelay -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+    if "$ADB" -s "$d" install -r "$APK"; then
+      "$ADB" -s "$d" shell monkey -p app.simrelay -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+    else
+      FAILED=1
+      echo "Gagal install ke $d. Xiaomi/Redmi/POCO: Opsi pengembang -> aktifkan 'Instal via USB'"
+      echo "(perlu login Mi Account) dan 'Debugging USB (Setelan keamanan)', lalu ketuk Instal di HP saat diminta."
+    fi
   done
+  [ -z "$FAILED" ] || exit 1
 fi

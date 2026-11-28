@@ -27,34 +27,34 @@ Pengguna A memiliki SIM yang dipasang di HP milik pengguna B (misalnya untuk mem
 | Istilah | Arti |
 |---|---|
 | **Perangkat** | Satu HP (atau PC desktop) dengan app SIMRelay. |
-| **Grup** | Satu deployment Worker = satu grup keluarga, **jumlah perangkat tidak dibatasi**. |
-| **Perangkat utama** | Anggota paling awal bergabung. Hanya bisa keluar sendiri, tidak bisa dikeluarkan anggota lain. Jika keluar, anggota tertua berikutnya menjadi utama. |
+| **Grup** | Tiap scan QR halaman Worker membuat grup keluarga baru; anggota lain bergabung lewat QR undangan. Satu Worker bisa banyak grup, **jumlah perangkat per grup tidak dibatasi**. Scan QR baru saat masih di grup = keluar dari grup lama dulu. |
+| **Perangkat utama** | Anggota paling awal bergabung. Tidak bisa dikeluarkan anggota lain selama online; saat offline (HP hilang, instalasi lama yang tidak sempat keluar) boleh dikeluarkan. Jika keluar, anggota tertua berikutnya menjadi utama. |
 | **Host SIM** | Perangkat yang memegang SIM target dan membaca SMS masuknya. |
 | **Penerima** | Semua perangkat lain di grup. |
 | **Sumber** | Perangkat yang mengirim suatu jenis data (SMS, lokasi, baterai, SOS). Consent selalu diatur di sumber. |
 
-Peran bersifat **per fitur, bukan per orang**. Satu app untuk semua peran. Versi desktop tidak punya GPS dan tidak membaca SMS: ia hanya penerima/penampil (peta, pesan, peringatan) dan bisa mengirim SOS.
+Peran bersifat **per fitur, bukan per orang**. Satu app untuk semua peran. Versi desktop tidak punya GPS dan tidak membaca SMS. Ia menjadi penerima/penampil (peta, pesan, peringatan, notifikasi sistem), bisa mengirim SOS, dan melaporkan baterai laptop + Wi-Fi-nya sendiri. App desktop tetap berjalan di **system tray** saat jendela ditutup dan otomatis berjalan saat login.
 
 ## 3. Scope dan Status
 
 | ID | Fitur | Prioritas | Status |
 |---|---|---|---|
 | F01 | Bergabung lewat QR (halaman Worker atau undangan anggota) | P0 | ✅ QR berisi URL relay + kunci; sidik jari kunci tampil untuk dicocokkan |
-| F02 | Seleksi dan verifikasi SIM target | P0 | ✅ Fail-closed; SIM hilang/diganti = berhenti meneruskan + status "Hilang" |
-| F03 | SMS baru per SIM → semua anggota | P0 | ✅ OTP di-mask sebelum dikirim |
+| F02 | Seleksi dan verifikasi SIM target (satu atau lebih) | P0 | ✅ Fail-closed; SIM hilang/diganti = SMS-nya berhenti diteruskan + status "Hilang" |
+| F03 | SMS baru per SIM → semua anggota | P0 | ✅ Isi SMS (termasuk OTP) utuh, terenkripsi E2EE |
 | F04 | Inbox/outbox lokal (SQLite) | P0 | ✅ |
 | F05 | Worker + Durable Object live relay | P0 | ✅ WebSocket Hibernation |
 | F06 | Foreground service koneksi | P0 | ✅ + watchdog 15 menit + pengecualian optimasi baterai |
-| F07 | Notifikasi lokal | P0 | ✅ SMS, SOS, peringatan |
+| F07 | Notifikasi lokal | P0 | ✅ SMS, SOS, peringatan (Android + notifikasi sistem desktop) |
 | F08 | Privasi: consent per fitur, Jeda, keluar/keluarkan, hapus data lokal | P0 | ✅ |
 | F09 | Lokasi + check-in terjadwal | P1 | ✅ Off default; 15/30/60/120 menit (default 60) + "Check-in sekarang" |
 | F10 | SOS | P1 | ✅ Hitung mundur 5 detik + Batal, tombol dialer 112 |
 | F11 | Peringatan baterai | P1 | ✅ 20% / 10%, sekali per siklus |
-| F12 | SIM & jaringan | P1 | ✅ Baterai, jenis jaringan, sinyal seluler, status SIM target |
+| F12 | SIM & jaringan | P1 | ✅ Baterai, jenis jaringan, sinyal seluler/Wi-Fi, status SIM target; desktop melaporkan baterai laptop + Wi-Fi |
 | F13 | Presence & missing check-in | P1 | ✅ Dihitung di perangkat penerima |
 | F14 | Peringatan tempat (geofence) | P2 | ✅ Tiba/meninggalkan, dihitung dari check-in (tanpa dwell) |
 
-**Out of scope MVP:** panggilan suara/video, kontrol jarak jauh, monitoring tersembunyi, root, membaca SMS lama, membalas SMS dari perangkat lain, tracking rute kontinu, rilis Google Play, menampilkan OTP lengkap (lihat §13).
+**Out of scope MVP:** panggilan suara/video, kontrol jarak jauh, monitoring tersembunyi, root, membaca SMS lama, membalas SMS dari perangkat lain, tracking rute kontinu, rilis Google Play.
 
 ## 4. Arsitektur
 
@@ -70,9 +70,9 @@ flowchart LR
 | UI | Vue 3 (WebView Tauri) | Beranda, Pesan & Aktivitas, Lokasi, Profil (keselamatan, privasi, pengaturan) |
 | Core | Rust (satu instance per proses) | Koneksi WebSocket, outbox/inbox, E2EE, peringatan, geofence |
 | Penyimpanan lokal | SQLite (`rusqlite`) + file JSON kecil di direktori data app | Outbox, inbox, daftar SMS diteruskan, pengaturan, kunci, pin kunci anggota, tempat |
-| Kunci | P-256, file di penyimpanan privat app | Kunci perangkat untuk ECDH (E2EE) |
+| Kunci | P-256, file di penyimpanan privat app (ikut Auto Backup Android) | Kunci perangkat untuk ECDH (E2EE) |
 | Android shell | Kotlin | Foreground service `specialUse`, penerima SMS, lokasi (`LocationManager`), baterai/jaringan, notifikasi, watchdog `AlarmManager` |
-| Desktop | Tauri (Linux, WebKitGTK) | Penerima/penampil; pindai QR dengan kamera PC |
+| Desktop | Tauri (Linux, WebKitGTK) | Penerima/penampil; system tray (tutup = sembunyi), jalan otomatis saat login (`~/.config/autostart`), notifikasi sistem, pindai QR dengan kamera PC, status baterai/Wi-Fi dari `/sys`, zoom halaman dikunci |
 | Relay | Cloudflare Worker (TypeScript) + Durable Object | Autentikasi, routing antar socket, presence, keanggotaan |
 
 Android dan Rust bertukar data lewat file di direktori data app (`sms_spool/*.json`, `loc.json`, `dev.json`, `sims.json`, `sms_target.json`) dan lewat JNI untuk panggilan Rust → Kotlin.
@@ -89,7 +89,7 @@ sequenceDiagram
   participant D as Durable Object
   participant P as Penerima (tiap anggota)
   H->>H: SMS masuk, cek SIM target + Jeda
-  H->>H: Mask OTP, simpan di outbox (satu salinan per anggota)
+  H->>H: Simpan di outbox (satu salinan per anggota)
   H->>D: event {event_id, to, c=ciphertext}
   alt Penerima terhubung
     D->>P: event + from
@@ -168,8 +168,9 @@ Autentikasi handshake (header):
   - **Cocokkan manual:** tiap perangkat menampilkan sidik jari kuncinya sendiri dan kunci anggota (`XXXX XXXX XXXX`) untuk dicocokkan langsung.
   - **Kunci berubah:** jika relay kemudian melaporkan kunci berbeda, perangkat itu ditandai **Kunci berubah** dan pertukaran pesan dengannya dihentikan sampai ia dikeluarkan lalu diundang ulang.
 - **Keanggotaan di server:** DO menyimpan seed kunci gabung, daftar anggota (nama, public key, **hash** token, `seen_at`) dan hash kode undangan aktif. Isi pesan tidak pernah disimpan.
+- **Pasang ulang (Android):** keanggotaan grup (URL relay, device id, token), kunci perangkat, pin kunci anggota, SIM target, tempat, dan riwayat ikut **Android Auto Backup** ke akun Google (terenkripsi oleh Android). Saat app dipasang ulang, data dipulihkan otomatis sehingga HP langsung tersambung ke grup yang sama dengan kunci yang sama. Syarat: Cadangan Google aktif di HP dan APK ditandatangani dengan kunci yang sama. Juga berlaku untuk pindah HP (device transfer). Di desktop, data ada di `~/.local/share/app.simrelay/` dan tidak tersentuh saat paket di-uninstall/pasang ulang; pindah PC = salin folder itu.
 - **Revoke:** anggota mana pun bisa mengeluarkan anggota lain (kecuali perangkat utama); token anggota itu langsung tidak berlaku dan socket-nya ditutup. Perangkat yang dikeluarkan harus memindai QR lagi.
-- **OTP:** di-mask (`******`) sebelum meninggalkan Host SIM; tampilan OTP lengkap tidak tersedia pada MVP.
+- **OTP:** tampil utuh di app penerima (keputusan pengguna). Isi SMS hanya bisa dibaca anggota grup karena E2EE; notifikasi dan lock screen tetap tanpa isi SMS.
 - **Retensi:**
 
   | Data | Lama disimpan |
@@ -189,13 +190,13 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
 
 - **Beranda:**
   - status koneksi saya;
-  - kartu anggota yang bisa digeser, dengan online/offline sejak, baterai, dan jaringan/sinyal (`–` bila belum ada laporan, tidak dikarang);
+  - kartu anggota yang bisa digeser (sentuh, drag mouse, atau geser dua jari di touchpad), dengan online/offline sejak, baterai, dan jaringan/sinyal (`–` bila belum ada laporan, tidak dikarang; laporan lebih dari 30 menit ditampilkan redup dengan umurnya);
   - SMS terbaru dan ringkasan keluarga.
 - **Pesan & Aktivitas (tab SMS):**
-  - inbox SMS SIM target dengan OTP ter-mask, label SIM, dan badge `Baru`;
-  - filter `Semua`, `OTP`, `Info`;
-  - filter **`Peringatan`** untuk aktivitas: SOS, baterai, anggota offline/online lagi, tiba/meninggalkan tempat;
-  - filter **`Diteruskan`** (khusus Host SIM): SMS yang dikirim HP ini dengan badge `Tertunda` / `Terkirim` / `Kedaluwarsa`.
+  - inbox SMS SIM target (OTP utuh), label SIM, dan badge `Baru`;
+  - kotak cari + tombol filter (menu: `Semua`, `OTP`, `Info`, `Peringatan`, `Diteruskan`);
+  - **`Peringatan`** untuk aktivitas: SOS, baterai, anggota offline/online lagi, tiba/meninggalkan tempat;
+  - **`Diteruskan`** (khusus Host SIM): SMS yang dikirim HP ini dengan badge `Tertunda` / `Terkirim` / `Kedaluwarsa`.
 - **Lokasi:**
   - peta OpenStreetMap (OpenFreeMap, terang/gelap);
   - pin tiap anggota dan titik HP ini;
@@ -207,7 +208,7 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
 - **Profil:**
   - **Keamanan:** SOS (hitung mundur 5 detik) dan tombol 112.
   - **Status keselamatan:** baterai, jaringan, SIM target, Berbagi Lokasi, relay.
-  - **Privasi & Berbagi:** baterai & sinyal, Jeda semua berbagi, Tetap berjalan di latar (pengecualian baterai + panduan Mulai otomatis per merek).
+  - **Privasi & Berbagi:** baterai & sinyal, Jeda semua berbagi, Tetap berjalan di latar (Android: pengecualian baterai + panduan Mulai otomatis per merek), Jalankan saat login (desktop).
   - **Pengaturan:** Perangkat Keluarga, Pengaturan Koneksi.
 - **Perangkat Keluarga:**
   - daftar anggota, termasuk perangkat utama dan sidik jari kunci;
@@ -220,7 +221,7 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
   - Tombol `Tes koneksi`: hasil `Terhubung`, `401 …`, `Timeout`, `URL tidak valid`.
   - Status terhubung/terputus.
   - Tombol `Pindai QR untuk menyambung`, input kunci manual, dan `Putuskan`.
-  - Pilihan **SIM yang diteruskan**.
+  - Pilihan **SIM yang diteruskan** (bisa lebih dari satu; `Tidak meneruskan` = mati).
   - Onboarding pertama kali mengarah ke halaman ini.
 
 ## 8. Functional Requirements
@@ -228,13 +229,13 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
 | ID | Requirement | Acceptance |
 |---|---|---|
 | FR-01 | Bergabung | QR Worker/undangan mengisi URL + kunci dan bergabung; kunci kedaluwarsa ditolak 401 |
-| FR-02 | Seleksi SIM | Hanya SIM target diteruskan; ambigu atau SIM hilang = tidak diteruskan |
+| FR-02 | Seleksi SIM | Hanya SIM yang dipilih (satu atau lebih) diteruskan; ambigu atau SIM hilang = tidak diteruskan |
 | FR-03 | Receiver SMS | SMS baru + multipart direkonstruksi; SIM lain diabaikan |
 | FR-04 | Enkripsi | Relay dan jaringan hanya melihat `event_id`, `to`, dan ciphertext |
 | FR-05 | Outbox | Bertahan setelah restart; dikirim ulang saat anggota online |
 | FR-06 | Zero message storage | DO tidak menyimpan isi pesan; restart DO tidak kehilangan pesan (data ada di perangkat) |
 | FR-07 | Dedupe | `event_id` sama = satu record lokal |
-| FR-08 | OTP privacy | Di-mask di semua tempat termasuk lock screen |
+| FR-08 | OTP privacy | OTP utuh hanya di dalam app; notifikasi dan lock screen tanpa isi SMS |
 | FR-09 | Koneksi persisten | Foreground service + notifikasi; reconnect otomatis dengan backoff + jitter |
 | FR-10 | Presence | Status online/offline anggota dan `sejak` tampil akurat |
 | FR-11 | Notifikasi lokal | Hanya jika izin OS diberikan |
@@ -300,8 +301,8 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
 |---|---|---|
 | SMS ke SIM target, kedua online | Muncul sekali di penerima dalam ≤ 3 detik | ✅ uji otomatis dua perangkat (`cargo test -- --ignored e2e`) |
 | SMS ke SIM lain di Host SIM | Tidak pernah diteruskan | ✅ |
-| SIM diganti / metadata tidak ada | Forward berhenti; status SIM target "Hilang" | ✅ logika (`sub_id` harus sama) |
-| OTP mode default | Di-mask di lokal, jaringan, dan notifikasi | ✅ unit test |
+| SIM diganti / metadata tidak ada | Forward SIM itu berhenti; status SIM target "Hilang" | ✅ logika (`sub_id` harus ada di daftar SIM terpilih) |
+| OTP | Utuh di app penerima; jaringan/relay hanya melihat ciphertext; notifikasi tanpa isi | ✅ uji dua perangkat |
 | Penerima offline 4 jam | Event tertahan; terkirim saat online, tanpa duplikat | ✅ logika; belum diuji 4 jam |
 | Relay mencoba membaca/memalsukan event | Relay hanya melihat ciphertext; event palsu dibuang | ✅ unit test kripto |
 | Restart/redeploy DO | Tidak ada pesan hilang; outbox dikirim ulang setelah reconnect | ✅ logika |
@@ -317,6 +318,8 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
 | Lock screen | Tanpa OTP, koordinat, atau isi SMS | ✅ |
 | URL relay salah | `Tes koneksi` menampilkan `URL tidak valid`; app tidak crash | ✅ |
 | Ganti URL relay | Koneksi lama ditutup, koneksi baru dibuka tanpa restart app | ✅ |
+| Hapus lalu pasang ulang APK | Langsung tersambung ke grup yang sama, kunci sama | ⚠️ backup berhasil (`bmgr backupnow`); restore belum diuji |
+| Desktop: tutup jendela / login ulang | App tetap di tray; berjalan otomatis setelah login | ⚠️ ter-build; belum diuji setelah install |
 
 ## 12. Sisa Pekerjaan
 
@@ -326,16 +329,16 @@ Navigasi: **Beranda / SMS / Lokasi / Profil**. Desktop memakai bingkai mirip pon
 | Pengukuran konsumsi baterai | Target < 3%/hari belum diukur |
 | Uji OEM (Xiaomi/Oppo/Vivo) | Watchdog dan panduan Mulai otomatis belum diuji di HP tersebut |
 | Dwell geofence | Hanya tiba/meninggalkan |
-| Baterai/jaringan desktop | Desktop belum melaporkan statusnya sendiri |
+| Klik notifikasi desktop | Notifikasi muncul, tapi belum membuka jendela saat diklik (buka lewat tray) |
 
 ## 13. Keputusan
 
 1. **Platform:** Tauri 2 (Rust + Vue) untuk Android dan Linux, bukan Kotlin/Compose + Room. Penyimpanan lokal SQLite.
-2. **Grup keluarga, banyak perangkat** (bukan tepat dua). Satu deployment = satu grup.
+2. **Grup keluarga, banyak perangkat** (bukan tepat dua). Scan QR halaman Worker = grup baru; banyak grup per deployment.
 3. **Autentikasi:** kunci gabung bergilir/undangan + token per perangkat, bukan allowlist public key di secret Worker. Tidak perlu `wrangler secret put` untuk menambah perangkat.
 4. **Server menyimpan keanggotaan** (bukan pesan) di Durable Object storage, agar undangan, revoke, dan perangkat utama bisa bekerja.
 5. **E2EE** memakai ECDH statis + HKDF + AES-GCM (RustCrypto) dengan pin kunci, bukan Tink HPKE (tidak tersedia di Rust core).
-6. **OTP lengkap** tidak ditampilkan pada MVP (default **tidak**, sesuai keputusan awal).
+6. **OTP ditampilkan utuh** (keputusan pengguna, 29 Nov 2026), menggantikan sensor `******`. Perlindungan bergantung pada E2EE dan notifikasi tanpa isi.
 7. **Kehilangan outbox saat HP sumber rusak** diterima (tanpa titipan pesan di server).
 8. **Permintaan lokasi** dijawab otomatis hanya bila Berbagi Lokasi aktif; toggle itu adalah persetujuan sumber.
 9. **Geofence** dihitung di perangkat penerima dari check-in, bukan `GeofencingClient` di sumber.

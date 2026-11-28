@@ -1,10 +1,10 @@
 <script setup>
 import { computed } from "vue";
 import { IconBuildingBank, IconAntenna, IconBolt, IconMessage, IconUrgent, IconBatteryExclamation, IconPlugConnectedX, IconMapPin } from "@tabler/icons-vue";
-import { state, hhmm, maskOtp } from "../store.js";
+import { state, hhmm } from "../store.js";
 
 const props = defineProps({ m: Object, compact: Boolean });
-const body = computed(() => (props.m.kind === "otp" ? maskOtp(props.m.body) : props.m.body));
+const body = computed(() => props.m.body);
 const look = computed(() => {
   if (props.m.kind === "sos") return { icon: IconUrgent, tone: "sos" };
   if (props.m.kind === "battery") return { icon: IconBatteryExclamation, tone: "warm" };

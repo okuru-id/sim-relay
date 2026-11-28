@@ -167,26 +167,23 @@ fn mark_inbox_read(relay: R) {
     relay.db.inbox_mark_all_read();
 }
 
-/// SIMs as reported by the Android side (`sims.json`) plus the chosen target (`sms_target.json`).
+/// SIMs as reported by the Android side (`sims.json`) plus the chosen targets (`sms_target.json`).
 #[tauri::command]
 fn list_sims(relay: R) -> Value {
     let read = |f: &str| std::fs::read(relay.dir.join(f)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let sims = read("sims.json").unwrap_or(serde_json::json!({ "permission": false, "sims": [] }));
-    let target = read("sms_target.json").and_then(|t| t["sub_id"].as_i64());
-    serde_json::json!({ "permission": sims["permission"], "sims": sims["sims"], "target": target })
+    serde_json::json!({ "permission": sims["permission"], "sims": sims["sims"], "targets": relay::target_sims(&relay.dir) })
 }
 
-/// `sub_id = None` stops forwarding. Read by the Kotlin SMS receiver on every SMS.
+/// SIMs whose SMS are forwarded (empty = none). Read by the Kotlin SMS receiver on every SMS.
 #[tauri::command]
-fn set_target_sim(relay: R, sub_id: Option<i64>) -> Result<(), String> {
+fn set_target_sims(relay: R, sub_ids: Vec<i64>) -> Result<(), String> {
     let path = relay.dir.join("sms_target.json");
-    match sub_id {
-        Some(id) => std::fs::write(path, serde_json::json!({ "sub_id": id }).to_string()).map_err(|e| e.to_string()),
-        None => {
-            let _ = std::fs::remove_file(path);
-            Ok(())
-        }
+    if sub_ids.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
     }
+    std::fs::write(path, serde_json::json!({ "sub_ids": sub_ids }).to_string()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -300,6 +297,23 @@ pub fn run() {
                 app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
             }
             let relay = relay::core(app.path().app_data_dir()?);
+            // Desktop (runs in the tray): the same notifications Android shows, via the desktop's
+            // notification service. Label only for SMS (PRD §6); other core calls are Android-only.
+            #[cfg(target_os = "linux")]
+            let _ = relay.notifier.set(Box::new(|method: &str, arg: Option<&str>| {
+                let (body, urgent) = match method {
+                    "notifySms" => ("SMS baru dari SIM target".to_string(), false),
+                    "notifySos" => (format!("SOS dari {}. Buka SIMRelay untuk melihat lokasi.", arg.unwrap_or("keluarga")), true),
+                    "notifyAlert" => (arg.unwrap_or("Peringatan baru").to_string(), false),
+                    _ => return,
+                };
+                let mut n = notify_rust::Notification::new();
+                n.summary("SIMRelay").body(&body).icon("simrelay").appname("SIMRelay");
+                if urgent {
+                    n.urgency(notify_rust::Urgency::Critical);
+                }
+                let _ = n.show();
+            }));
             relay.attach(app.handle().clone());
             app.manage(relay);
             // Desktop "Pindai QR" uses the PC camera via getUserMedia; WebKitGTK denies it unless allowed here.
@@ -364,7 +378,7 @@ pub fn run() {
             list_inbox,
             mark_inbox_read,
             list_sims,
-            set_target_sim,
+            set_target_sims,
             clear_local_data,
             invite,
             apply_qr,

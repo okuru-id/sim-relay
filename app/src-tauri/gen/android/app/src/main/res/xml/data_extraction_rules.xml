@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: same set for the Google cloud backup and for phone-to-phone transfer.
+     Group membership (relay URL, device id, token), device key, pins and history. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="root" path="settings.json" />
+        <include domain="root" path="device.key" />
+        <include domain="root" path="pins.json" />
+        <include domain="root" path="members.json" />
+        <include domain="root" path="sms_target.json" />
+        <include domain="root" path="places.json" />
+        <include domain="root" path="alerts.json" />
+        <include domain="root" path="simrelay.db" />
+        <include domain="root" path="simrelay.db-wal" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="root" path="settings.json" />
+        <include domain="root" path="device.key" />
+        <include domain="root" path="pins.json" />
+        <include domain="root" path="members.json" />
+        <include domain="root" path="sms_target.json" />
+        <include domain="root" path="places.json" />
+        <include domain="root" path="alerts.json" />
+        <include domain="root" path="simrelay.db" />
+        <include domain="root" path="simrelay.db-wal" />
+    </device-transfer>
+</data-extraction-rules>

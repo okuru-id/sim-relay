@@ -13,6 +13,9 @@ const INVITE = "invite:";
 const WINDOW_MS = 10_000; // kunci pasangan bergilir tiap 10 detik
 const SESSION_TTL_MS = 30_000; // sesi halaman mati bila halaman tidak lagi meminta kunci
 const SID_RE = /^[0-9a-f]{16,64}$/;
+// Group id: one DO per family group. "pair" = the original single group (also the registry).
+const GID_RE = /^(pair|[0-9a-f]{16})$/;
+const REGISTRY = "pair";
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -41,12 +44,26 @@ export default {
     if (url.pathname !== "/v1/ws") return new Response("not found", { status: 404 });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
 
-    // One family group per deployment, so one DO instance. The DO checks the credentials.
+    // One DO per family group. Token = "<gid>.<secret>" (legacy tokens without a gid: group "pair").
+    // A key is resolved by the registry: status-page key = a brand-new group, invite = its group.
     const deviceId = req.headers.get("x-device-id") ?? "";
-    if (!DEVICE_RE.test(deviceId) || !(req.headers.get("x-token") || req.headers.get("x-key"))) {
-      return new Response("unauthorized", { status: 401 });
+    const token = req.headers.get("x-token");
+    const key = req.headers.get("x-key");
+    if (!DEVICE_RE.test(deviceId) || !(token || key)) return new Response("unauthorized", { status: 401 });
+    const fwd = new Request(req);
+    fwd.headers.delete("x-join"); // internal only
+    let gid: string;
+    if (key) {
+      const g = await env.PAIR.getByName(REGISTRY).resolveKey(key.toLowerCase());
+      if (!g) return new Response("unauthorized", { status: 401 });
+      gid = g;
+      fwd.headers.delete("x-token");
+      fwd.headers.set("x-join", gid);
+    } else {
+      gid = token!.includes(".") ? token!.split(".")[0] : REGISTRY;
+      if (!GID_RE.test(gid)) return new Response("unauthorized", { status: 401 });
     }
-    return env.PAIR.getByName("pair").fetch(req);
+    return env.PAIR.getByName(gid).fetch(fwd);
   },
 } satisfies ExportedHandler<Env>;
 
@@ -116,14 +133,16 @@ export class Pair extends DurableObject<Env> {
   private async join(req: Request): Promise<Response> {
     const me = req.headers.get("x-device-id")!;
     const token = req.headers.get("x-token");
-    const key = req.headers.get("x-key");
+    const gid = req.headers.get("x-join"); // set by the Worker once the registry accepted the key
     const old = await this.ctx.storage.get<Member>(MEMBER + me);
 
     let newToken: string | null = null;
     if (token && old && (await this.sameKey(await sha(token), old.token_hash))) {
       // known device
-    } else if (key && ((await this.pageKeyOk(key)) || (await this.takeInvite(key)))) {
-      newToken = hex(16); // join (or re-join): issue a fresh device token
+    } else if (gid) {
+      // join (or re-join): issue a fresh device token that names this group
+      await this.ctx.storage.put("gid", gid);
+      newToken = gid === REGISTRY ? hex(16) : `${gid}.${hex(16)}`;
     } else {
       return new Response("unauthorized", { status: 401 });
     }
@@ -174,14 +193,14 @@ export class Pair extends DurableObject<Env> {
       // One-time join code for a new device, shown as a QR by this member.
       const code = hex(16);
       const expires_at = Date.now() + INVITE_TTL_MS;
-      await this.pruneInvites();
-      await this.ctx.storage.put(INVITE + (await sha(code)), expires_at);
+      const gid = (await this.ctx.storage.get<string>("gid")) ?? REGISTRY;
+      await this.env.PAIR.getByName(REGISTRY).addInvite(await sha(code), gid, expires_at);
       send(ws, { type: "invite", code, expires_at });
     } else if (msg.type === "remove" && msg.device_id && DEVICE_RE.test(msg.device_id)) {
-      // Any member may remove any member (incl. itself = leave), except the main device:
-      // only it can remove itself. Its token stops working.
-      if (msg.device_id !== from && msg.device_id === (await this.mainId())) {
-        return send(ws, { type: "error", message: "Perangkat utama tidak bisa dikeluarkan" });
+      // Any member may remove any member (incl. itself = leave). The main device only while it's
+      // offline (e.g. a lost phone or an old install that never left); then the next oldest leads.
+      if (msg.device_id !== from && msg.device_id === (await this.mainId()) && this.open(msg.device_id).length) {
+        return send(ws, { type: "error", message: "Perangkat utama sedang online, tidak bisa dikeluarkan" });
       }
       await this.ctx.storage.delete(MEMBER + msg.device_id);
       for (const s of this.ctx.getWebSockets(msg.device_id)) s.close(4001, "removed");
@@ -252,18 +271,24 @@ export class Pair extends DurableObject<Env> {
     return false;
   }
 
-  /** Single-use invite code. */
-  private async takeInvite(code: string): Promise<boolean> {
-    const k = INVITE + (await sha(code));
-    const exp = await this.ctx.storage.get<number>(k);
-    if (exp === undefined) return false;
+  /** Registry (RPC): join key -> group id. Status-page key = new group; invite = its group (single use). */
+  async resolveKey(key: string): Promise<string | null> {
+    if (await this.pageKeyOk(key)) return hex(8);
+    const k = INVITE + (await sha(key));
+    const v = await this.ctx.storage.get<number | { gid: string; exp: number }>(k);
+    if (v === undefined) return null;
     await this.ctx.storage.delete(k);
-    return exp > Date.now();
+    const { gid, exp } = typeof v === "number" ? { gid: REGISTRY, exp: v } : v; // number = legacy invite
+    return exp > Date.now() ? gid : null;
   }
 
-  private async pruneInvites() {
+  /** Registry (RPC): store a member's one-time invite for its group. */
+  async addInvite(hash: string, gid: string, exp: number) {
     const now = Date.now();
-    for (const [k, exp] of await this.ctx.storage.list<number>({ prefix: INVITE })) if (exp <= now) await this.ctx.storage.delete(k);
+    for (const [k, v] of await this.ctx.storage.list<number | { exp: number }>({ prefix: INVITE })) {
+      if ((typeof v === "number" ? v : v.exp) <= now) await this.ctx.storage.delete(k);
+    }
+    await this.ctx.storage.put(INVITE + hash, { gid, exp });
   }
 
   /** Buang sesi kedaluwarsa; kembalikan sesi aktif [sid, terakhir meminta kunci]. */

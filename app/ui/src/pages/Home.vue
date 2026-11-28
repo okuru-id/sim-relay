@@ -40,6 +40,8 @@ const depth = (i) => {
 // Battery/signal a member last reported (PRD F11/F12); "–" until it does, never made up.
 const devOf = (m) => state.statuses[m.device_id] || {};
 const battTxt = (m) => (devOf(m).batt == null ? "–" : `${devOf(m).batt}%${devOf(m).charging ? "⚡" : ""}`);
+// FR-16: a report older than 30 min (status is re-sent at least every 15) is shown dimmed with its age.
+const stale = (m) => !!devOf(m).at && state.now - devOf(m).at > 30 * 60e3;
 const NET = { wifi: "Wi-Fi", cell: "Seluler", none: "Offline", other: "Online" };
 const netTxt = (m) => { const d = devOf(m); return !d.net ? "–" : d.net === "cell" && d.signal != null ? `${d.signal}/4` : NET[d.net] || "–"; };
 const onlineCount = computed(() => members.value.filter((m) => m.online).length);
@@ -107,9 +109,9 @@ const today = computed(() => {
         <IconChevronRight class="chev" />
       </span>
       <span class="peer-stats">
-        <span :title="devOf(m).at ? `Dilaporkan ${ago(devOf(m).at)}` : 'Belum ada laporan'"><IconBattery3 class="batt" /><b>{{ battTxt(m) }}</b></span>
-        <span :title="devOf(m).sim === false ? 'SIM target tidak terpasang' : ''"><IconAntennaBars5 /><b>{{ netTxt(m) }}</b></span>
-        <span><IconRefresh /><small>Sinkron<br>{{ s.connected && m.online ? "aktif" : ago(m.seen_at) }}</small></span>
+        <span :class="{ stale: stale(m) }" :title="devOf(m).at ? `Dilaporkan ${ago(devOf(m).at)}` : 'Belum ada laporan'"><IconBattery3 class="batt" /><b>{{ battTxt(m) }}</b></span>
+        <span :class="{ stale: stale(m) }" :title="devOf(m).sim === false ? 'SIM target tidak terpasang' : ''"><IconAntennaBars5 /><b>{{ netTxt(m) }}</b></span>
+        <span><IconRefresh /><small>{{ stale(m) ? "Status" : "Sinkron" }}<br>{{ stale(m) ? ago(devOf(m).at) : s.connected && m.online ? "aktif" : ago(m.seen_at) }}</small></span>
       </span>
     </button>
     </div>

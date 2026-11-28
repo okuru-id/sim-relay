@@ -7,7 +7,7 @@ const form = reactive({ name: "", url: "", id: "" });
 const result = reactive({ ok: true, text: "" });
 const testing = ref(false);
 const joinKey = ref("");
-const sims = ref({ permission: true, sims: [], target: null });
+const sims = ref({ permission: true, sims: [], targets: [] });
 
 async function loadSettings() {
   try {
@@ -59,13 +59,17 @@ const simOpts = () => [{ sub_id: null, title: "Tidak meneruskan", carrier: "SMS 
 function simWarn() {
   const i = sims.value;
   if (!i.permission) return "Izin SMS/telepon belum diberikan. Buka ulang aplikasi dan izinkan, atau aktifkan di Setelan > Aplikasi.";
-  if (i.target != null && !(i.sims || []).some((x) => x.sub_id === i.target)) return "SIM terpilih tidak terdeteksi (dilepas/diganti). Penerusan berhenti sampai dipilih ulang.";
+  if ((i.targets || []).some((t) => !(i.sims || []).some((x) => x.sub_id === t))) return "Ada SIM terpilih yang tidak terdeteksi (dilepas/diganti). SMS-nya tidak diteruskan sampai dipilih ulang.";
   return "";
 }
+// Several SIMs can be forwarded; "Tidak meneruskan" (subId null) clears them all.
+const isOn = (subId) => (subId == null ? !(sims.value.targets || []).length : (sims.value.targets || []).includes(subId));
 async function pickSim(subId) {
+  const cur = sims.value.targets || [];
+  const subIds = subId == null ? [] : cur.includes(subId) ? cur.filter((x) => x !== subId) : [...cur, subId];
   try {
-    await invoke("set_target_sim", { subId });
-    toast(subId == null ? "Penerusan SMS dimatikan" : "SIM target disimpan");
+    await invoke("set_target_sims", { subIds });
+    toast(subIds.length ? `${subIds.length} SIM diteruskan` : "Penerusan SMS dimatikan");
   } catch (e) { toast(String(e)); }
   loadSims();
 }
@@ -115,10 +119,10 @@ async function clearData() {
 
     <h2 class="sec">SIM yang diteruskan</h2>
     <div class="card form">
-      <p class="hint">Hanya SMS yang masuk ke SIM terpilih yang dikirim ke semua perangkat lain di grup. SMS ke SIM lain tidak pernah diteruskan. Di HP penerima biarkan "Tidak meneruskan".</p>
-      <div class="sim-list" role="radiogroup" aria-label="SIM yang diteruskan">
-        <button v-for="o in simOpts()" :key="o.sub_id ?? 'none'" class="sim-opt" :class="{ on: (o.sub_id ?? null) === (sims.target ?? null) }"
-          role="radio" :aria-checked="(o.sub_id ?? null) === (sims.target ?? null)" @click="pickSim(o.sub_id ?? null)">
+      <p class="hint">Hanya SMS yang masuk ke SIM yang dicentang yang dikirim ke semua perangkat lain di grup. Bisa lebih dari satu SIM. SMS ke SIM lain tidak pernah diteruskan. Di HP penerima biarkan "Tidak meneruskan".</p>
+      <div class="sim-list" role="group" aria-label="SIM yang diteruskan">
+        <button v-for="o in simOpts()" :key="o.sub_id ?? 'none'" class="sim-opt" :class="{ on: isOn(o.sub_id ?? null), multi: o.sub_id != null }"
+          :role="o.sub_id == null ? 'radio' : 'checkbox'" :aria-checked="isOn(o.sub_id ?? null)" @click="pickSim(o.sub_id ?? null)">
           <i></i><span><b>{{ o.title }}</b><small>{{ o.carrier }}</small></span>
         </button>
       </div>

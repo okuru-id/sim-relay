@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and below: Auto Backup (Google account) restores these on reinstall, so the
+     phone rejoins its group without a new QR. Files live in the app data root (Rust core). -->
+<full-backup-content>
+    <include domain="root" path="settings.json" />
+    <include domain="root" path="device.key" />
+    <include domain="root" path="pins.json" />
+    <include domain="root" path="members.json" />
+    <include domain="root" path="sms_target.json" />
+    <include domain="root" path="places.json" />
+    <include domain="root" path="alerts.json" />
+    <include domain="root" path="simrelay.db" />
+    <include domain="root" path="simrelay.db-wal" />
+</full-backup-content>

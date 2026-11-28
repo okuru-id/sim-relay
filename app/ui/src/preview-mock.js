@@ -12,7 +12,7 @@ if (!window.__TAURI__) {
   const statuses = { "hp-a51": { batt: 64, charging: false, net: "wifi", sim: true, bg_ok: false, maker: "samsung", at: now }, "hp-istri": { batt: 18, charging: false, net: "cell", signal: 3, at: now - 5 * 60e3 } };
   let places = [{ id: "p1", name: "Rumah", lat: -6.2297, lon: 106.8295, r: 250 }];
   const sent = [
-    { event_id: "t1", sender: "BANK XYZ", body: "OTP: ****** untuk login.", at: now - 3 * 60e3, status: "delivered" },
+    { event_id: "t1", sender: "BANK XYZ", body: "OTP: 482913 untuk login.", at: now - 3 * 60e3, status: "delivered" },
     { event_id: "t2", sender: "Telkomsel", body: "Kuota Anda hampir habis.", at: now - 30 * 60e3, status: "pending" },
   ];
   const locations = { "hp-istri": { lat: -6.2297, lon: 106.8295, acc: 18, at: now - 4 * 60000 }, "hp-anak": { off: true, at: now - 3 * 3600e3 } };
@@ -20,9 +20,9 @@ if (!window.__TAURI__) {
     { sub_id: 1, slot: 1, label: "Telkomsel", carrier: "Telkomsel" },
     { sub_id: 2, slot: 2, label: "XL", carrier: "XL Axiata" },
   ];
-  let target = 2;
+  let targets = [2];
   let inbox = [
-    { event_id: "s1", sender: "BANK XYZ", body: "OTP: ****** untuk verifikasi transaksi. Berlaku 5 menit.", sim_label: "SIM 2 · XL", at: now - 2 * 60e3, read: false },
+    { event_id: "s1", sender: "BANK XYZ", body: "OTP: 739104 untuk verifikasi transaksi. Berlaku 5 menit.", sim_label: "SIM 2 · XL", at: now - 2 * 60e3, read: false },
     { event_id: "s2", sender: "Telkomsel", body: "Paket Internet 10 GB Anda sudah aktif. Berlaku 30 hari.", sim_label: "SIM 2 · XL", at: now - 80 * 60e3, read: false },
     { event_id: "a1", sender: "Baterai HP Istri 18%", body: "Baterai HP Istri tinggal 18%. Ingatkan untuk mengisi daya.", sim_label: "Baterai", at: now - 10 * 60e3, read: false },
     { event_id: "a2", sender: "HP Anak offline", body: "HP Anak tidak terhubung ke relay lebih dari 45 menit.", sim_label: "Sistem", at: now - 2 * 3600e3, read: true },
@@ -61,8 +61,8 @@ if (!window.__TAURI__) {
           case "send_test": return "test-" + Date.now();
           case "list_inbox": return inbox;
           case "mark_inbox_read": inbox = inbox.map((i) => ({ ...i, read: true })); return null;
-          case "list_sims": return { permission: true, sims, target };
-          case "set_target_sim": target = args.subId; return null;
+          case "list_sims": return { permission: true, sims, targets };
+          case "set_target_sims": targets = args.subIds; return null;
           case "clear_local_data": inbox = []; return null;
           default: return null;
         }
