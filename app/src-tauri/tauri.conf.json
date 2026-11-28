@@ -14,7 +14,10 @@
       {
         "title": "SIMRelay",
         "width": 400,
-        "height": 780
+        "height": 780,
+        "minWidth": 400,
+        "maxWidth": 400,
+        "resizable": false
       }
     ],
     "security": {
