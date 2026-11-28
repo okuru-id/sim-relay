@@ -9,6 +9,6 @@
   },
   // Free plan only allows SQLite-backed DOs. We never call ctx.storage.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pair"] }]
-  // Secret DEVICE_KEYS: {"<deviceId>":"<base64 SPKI P-256 public key>", ...}
-  //   wrangler secret put DEVICE_KEYS
+  // Kunci pasangan bergilir (hex-32, jendela 10 detik) diturunkan dari seed acak
+  // di DO storage; QR-nya tampil di halaman "/" dan disegarkan via /v1/key. Tanpa secret manual.
 }

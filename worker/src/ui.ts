@@ -1,10 +1,20 @@
-/**
- * Halaman status sederhana untuk Worker relay.
- * HTML statis (tanpa build step) + satu fetch ke /v1/health.
- */
+import qrcode from "qrcode-generator";
 
-export function renderStatusPage(origin: string): string {
+/** SVG QR dari sebuah kunci (hex-32). */
+export function keyQrSvg(key: string): string {
+  const qr = qrcode(0, "M");
+  qr.addData(key);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+}
+
+/**
+ * Halaman status sederhana untuk Worker relay: indikator hidup, QR kunci pasangan
+ * (bergilir tiap 10 detik), dan info endpoint. HTML statis + fetch /v1/health & /v1/key.
+ */
+export function renderStatusPage(origin: string, initialKey: string): string {
   const wsUrl = origin.replace(/^http/, "ws") + "/v1/ws";
+  const qrSvg = keyQrSvg(initialKey);
   return `<!doctype html>
 <html lang="id">
 <head>
@@ -56,6 +66,9 @@ export function renderStatusPage(origin: string): string {
   .metric small { display: block; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
   .metric b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
   h2 { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+  .qr-wrap { display: flex; justify-content: center; background: var(--soft); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .qr-wrap svg { width: 170px; height: 170px; display: block; }
+  .hint { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 10px 0 0; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
   .row:first-of-type { border-top: 0; padding-top: 0; }
   .row span { color: var(--muted); font-size: 13px; }
@@ -98,18 +111,28 @@ export function renderStatusPage(origin: string): string {
   </div>
 
   <div class="card">
+    <h2>Kunci pasangan</h2>
+    <div class="qr-wrap" role="img" aria-label="QR kunci pasangan">${qrSvg}</div>
+    <div class="endpoint">
+      <code id="key">${escapeHtml(initialKey)}</code>
+      <button id="copy-key" type="button">Salin</button>
+    </div>
+    <p class="hint">Kunci berganti otomatis tiap 10 detik — scan langsung lalu hubungkan app. Di app SIMRelay: <b>Koneksi → Pindai QR</b>.</p>
+  </div>
+
+  <div class="card">
     <h2>Endpoint</h2>
     <div class="endpoint">
       <code id="ws">${escapeHtml(wsUrl)}</code>
       <button id="copy" type="button">Salin</button>
     </div>
-    <div class="row"><span>Protokol</span><b>WebSocket + ECDSA P-256</b></div>
-    <div class="row"><span>Header handshake</span><b><code>x-device-id · x-timestamp · x-signature</code></b></div>
+    <div class="row"><span>Protokol</span><b>WebSocket · kunci bergilir hex-32 (10 dtk)</b></div>
+    <div class="row"><span>Header handshake</span><b><code>x-device-id · x-key</code></b></div>
     <div class="row"><span>Pesan diteruskan</span><b><code>event</code> · <code>ack</code></b></div>
     <div class="row"><span>Batas pesan</span><b>64 KB</b></div>
   </div>
 
-  <footer>Pemeriksaan otomatis tiap 10 detik · <code>/v1/health</code></footer>
+  <footer>Pemeriksaan &amp; pembaruan kunci tiap 10 detik · <code>/v1/health</code> · <code>/v1/key</code></footer>
 </main>
 <script>
 (() => {
@@ -144,16 +167,42 @@ export function renderStatusPage(origin: string): string {
     }
   }
 
-  document.getElementById("copy").addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
+  function bindCopy(btnId, sourceId) {
+    document.getElementById(btnId).addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(document.getElementById(sourceId).textContent);
+        btn.textContent = "Tersalin";
+      } catch {
+        btn.textContent = "Gagal";
+      }
+      setTimeout(() => (btn.textContent = "Salin"), 1500);
+    });
+  }
+  bindCopy("copy", "ws");
+  bindCopy("copy-key", "key");
+
+  const qrWrap = document.querySelector(".qr-wrap");
+  const keyText = document.getElementById("key");
+  const WINDOW_MS = 10000;
+
+  async function refreshKey() {
     try {
-      await navigator.clipboard.writeText(document.getElementById("ws").textContent);
-      btn.textContent = "Tersalin";
-    } catch {
-      btn.textContent = "Gagal";
-    }
-    setTimeout(() => (btn.textContent = "Salin"), 1500);
-  });
+      const res = await fetch("/v1/key", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      qrWrap.innerHTML = data.svg;
+      keyText.textContent = data.key;
+    } catch {} // pertahankan QR terakhir saat gagal sesaat
+  }
+
+  // Segarkan tepat setelah batas jendela 10 detik, lalu tetap sejajar.
+  (function scheduleKey() {
+    setTimeout(async () => {
+      await refreshKey();
+      scheduleKey();
+    }, WINDOW_MS - (Date.now() % WINDOW_MS) + 250);
+  })();
 
   check();
   setInterval(check, 10000);

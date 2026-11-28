@@ -1,23 +1,38 @@
 # SIMRelay Worker
 
-Live WebSocket relay (Worker + one Durable Object, memory only, no storage).
+Live WebSocket relay (Worker + one Durable Object).
 
 ```bash
 npm install
-npx wrangler secret put DEVICE_KEYS   # {"<deviceId>":"<base64 SPKI P-256>", "<deviceId2>":"..."}
 npm run deploy                        # -> wss://simrelay.<account>.workers.dev/v1/ws
 ```
 
-Local dev: put `DEVICE_KEYS='{...}'` in `.dev.vars`, then `npm run dev`.
+Tanpa setup secret: seed acak (hex-32) dibuat otomatis di DO storage saat pertama
+diakses. Kunci pasangan **bergilir** tiap 10 detik, diturunkan sebagai
+`SHA-256(seed:window)[0..16]` hex — QR-nya tampil di `GET /` dan halaman mengambil
+kunci baru dari `GET /v1/key` setiap jendela. Handshake menerima kunci jendela
+berjalan atau satu jendela sebelumnya (jeda scan→connect), jadi kunci hasil scan
+valid maksimal ±20 detik.
+
+Local dev: `npm run dev` (seed dibuat otomatis juga). Secret `DEVICE_KEYS` versi lama
+tidak dipakai lagi dan boleh dihapus (`wrangler secret delete DEVICE_KEYS`).
 
 ## UI status
 
 `GET /` menyajikan halaman status sederhana (HTML inline, tanpa build step, ikut tema terang/gelap):
 indikator relay online, latensi, jam server, URL `wss://…/v1/ws` yang bisa disalin, dan ringkasan protokol.
+Ada juga kartu **Kunci pasangan**: QR berisi kunci bergilir (hex-32, berganti tiap 10
+detik, otomatis disegarkan halaman via `GET /v1/key`), lengkap dengan teks kunci dan
+tombol salin.
 Halaman ini memanggil `GET /v1/health` (JSON `{ ok, ts }`) tiap 10 detik. Tidak ada data perangkat yang ditampilkan.
 
-Handshake headers: `x-device-id`, `x-timestamp` (ms, ±60s), `x-signature` = base64 ECDSA P-256/SHA-256
-(DER or raw) over `GET /v1/ws\n<deviceId>\n<timestamp>`.
+## Handshake
+
+Headers: `x-device-id` (pengenal perangkat, untuk tagging socket di DO) dan
+`x-key` (kunci bergilir hex-32 dari QR; jendela berjalan + 1 sebelumnya diterima,
+dibandingkan timing-safe).
+Auth ECDSA versi lama (`x-timestamp` + `x-signature`) sudah dihapus — APK lama
+akan dapat 401 sampai diupdate.
 
 Messages: client sends `event` / `ack` (JSON, ≤64 KB) and text `ping` (auto `pong`).
 Server sends `presence {online, at}` and `peer_offline {event_id}`.

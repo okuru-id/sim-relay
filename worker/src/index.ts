@@ -1,25 +1,30 @@
 import { DurableObject } from "cloudflare:workers";
-import { renderStatusPage } from "./ui";
+import { renderStatusPage, keyQrSvg } from "./ui";
 
 export interface Env {
   PAIR: DurableObjectNamespace<Pair>;
-  /** JSON: {"<deviceId>": "<base64 SPKI P-256 public key>"} — exactly two devices. */
-  DEVICE_KEYS: string;
 }
 
-const MAX_SKEW_MS = 60_000;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const FORWARDED = new Set(["event", "ack"]);
+const WINDOW_MS = 10_000; // kunci pasangan bergilir tiap 10 detik
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
 
-    // Halaman status sederhana (tanpa data perangkat) + health check untuk UI.
+    // Halaman status sederhana (QR kunci + info) + health & kunci bergilir untuk UI.
     if (req.method === "GET" && url.pathname === "/") {
-      return new Response(renderStatusPage(url.origin), {
+      const pairKey = await currentKey(env.PAIR.getByName("pair"));
+      if (!pairKey) return new Response("relay key unavailable", { status: 500 });
+      return new Response(renderStatusPage(url.origin, pairKey), {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
       });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/key") {
+      const pairKey = await currentKey(env.PAIR.getByName("pair"));
+      if (!pairKey) return new Response("relay key unavailable", { status: 500 });
+      return Response.json({ key: pairKey, svg: keyQrSvg(pairKey) }, { headers: { "cache-control": "no-store" } });
     }
     if (req.method === "GET" && url.pathname === "/v1/health") {
       return Response.json({ ok: true, ts: Date.now() }, { headers: { "cache-control": "no-store" } });
@@ -28,50 +33,84 @@ export default {
     if (url.pathname !== "/v1/ws") return new Response("not found", { status: 404 });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
 
-    const deviceId = await authenticate(req, env);
-    if (!deviceId) return new Response("unauthorized", { status: 401 });
-
     // One pair per deployment, so one DO instance.
+    const stub = env.PAIR.getByName("pair");
+    const seed = await seedOf(stub);
+    if (!seed) return new Response("relay key unavailable", { status: 500 });
+
+    const deviceId = req.headers.get("x-device-id");
+    const key = req.headers.get("x-key");
+    if (!deviceId || !key) return new Response("unauthorized", { status: 401 });
+    if (!(await acceptKey(key, seed))) return new Response("unauthorized", { status: 401 });
+
     const fwd = new Request(req);
     fwd.headers.set("x-device-id", deviceId);
-    return env.PAIR.getByName("pair").fetch(fwd);
+    return stub.fetch(fwd);
   },
 } satisfies ExportedHandler<Env>;
 
 /**
- * Headers: x-device-id, x-timestamp (ms), x-signature (base64 ECDSA P-256/SHA-256, DER or raw)
- * over "GET /v1/ws\n<deviceId>\n<timestamp>".
+ * Headers: x-device-id (pengenal perangkat, untuk tagging socket di DO) dan
+ * x-key (kunci bergilir hex-32 dari QR di halaman "/"; valid 2 jendela).
  */
-async function authenticate(req: Request, env: Env): Promise<string | null> {
-  const id = req.headers.get("x-device-id");
-  const ts = req.headers.get("x-timestamp");
-  const sig = req.headers.get("x-signature");
-  if (!id || !ts || !sig) return null;
-  if (Math.abs(Date.now() - Number(ts)) > MAX_SKEW_MS) return null;
-
-  const keys: Record<string, string> = JSON.parse(env.DEVICE_KEYS || "{}");
-  const spki = keys[id];
-  if (!spki) return null;
-
+async function seedOf(stub: DurableObjectStub<Pair>): Promise<string | null> {
   try {
-    const key = await crypto.subtle.importKey("spki", b64(spki), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const data = new TextEncoder().encode(`GET /v1/ws\n${id}\n${ts}`);
-    const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, toRawSig(b64(sig)), data);
-    return ok ? id : null;
+    const res = await stub.fetch(new Request("https://pair.internal/internal/seed"));
+    if (!res.ok) return null;
+    const { seed } = (await res.json()) as { seed?: string };
+    return seed ?? null;
   } catch {
     return null;
   }
 }
 
-/** Live relay between the two devices. Memory only: never touches ctx.storage. */
+/** Kunci jendela waktu berjalan, ditampilkan sebagai QR. */
+async function currentKey(stub: DurableObjectStub<Pair>): Promise<string | null> {
+  const seed = await seedOf(stub);
+  return seed ? windowKey(seed, Math.floor(Date.now() / WINDOW_MS)) : null;
+}
+
+/** hex-32 = 16 byte pertama dari SHA-256(seed:windowIndex). */
+function windowKey(seed: string, win: number): Promise<string> {
+  const data = new TextEncoder().encode(`${seed}:${win}`);
+  return crypto.subtle
+    .digest("SHA-256", data)
+    .then((digest) => Array.from(new Uint8Array(digest).subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join(""));
+}
+
+/** Terima kunci jendela berjalan atau satu jendela sebelumnya (jeda scan→connect). */
+async function acceptKey(key: string, seed: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const given = await crypto.subtle.digest("SHA-256", enc.encode(key));
+  const win = Math.floor(Date.now() / WINDOW_MS);
+  for (const w of [win, win - 1]) {
+    const derived = await windowKey(seed, w);
+    const want = await crypto.subtle.digest("SHA-256", enc.encode(derived));
+    if (crypto.subtle.timingSafeEqual(given, want)) return true;
+  }
+  return false;
+}
+
+/** Live relay between the two devices. Only persisted data: the key seed. */
 export class Pair extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Answered by the runtime without waking the DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    // Seed kunci dibuat sekali saja (hex-32); kunci QR diturunkan darinya per jendela 10 detik.
+    ctx.blockConcurrencyWhile(async () => {
+      if (!(await ctx.storage.get<string>("seed"))) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        const seed = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        await ctx.storage.put("seed", seed);
+      }
+    });
   }
 
   async fetch(req: Request): Promise<Response> {
+    if (new URL(req.url).pathname === "/internal/seed") {
+      return Response.json({ seed: await this.ctx.storage.get<string>("seed") });
+    }
     const me = req.headers.get("x-device-id")!;
     // Replace any older socket of the same device.
     for (const old of this.ctx.getWebSockets(me)) old.close(4000, "replaced");
@@ -122,30 +161,4 @@ function send(ws: WebSocket, obj: unknown) {
   try {
     ws.send(JSON.stringify(obj));
   } catch {}
-}
-
-function b64(s: string): Uint8Array {
-  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-}
-
-/** Android's SHA256withECDSA emits DER; WebCrypto wants raw r||s (64 bytes). */
-function toRawSig(sig: Uint8Array): Uint8Array {
-  if (sig.length === 64 || sig[0] !== 0x30) return sig;
-  let i = 2;
-  const read = () => {
-    i++; // 0x02
-    const len = sig[i++];
-    let v = sig.slice(i, i + len);
-    i += len;
-    while (v.length > 32 && v[0] === 0) v = v.slice(1);
-    const out = new Uint8Array(32);
-    out.set(v, 32 - v.length);
-    return out;
-  };
-  const r = read();
-  const s = read();
-  const raw = new Uint8Array(64);
-  raw.set(r);
-  raw.set(s, 32);
-  return raw;
 }
