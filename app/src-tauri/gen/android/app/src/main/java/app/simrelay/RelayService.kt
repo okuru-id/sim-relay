@@ -1,0 +1,47 @@
+package app.simrelay
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+
+/**
+ * Visible foreground service that keeps the app process (and the Rust WebSocket loop) alive.
+ * PRD §9: type specialUse, permanent "SIMRelay aktif" notification, no hidden monitoring.
+ */
+class RelayService : Service() {
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val nm = getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= 26) {
+      nm.createNotificationChannel(NotificationChannel(CHANNEL, "Koneksi relay", NotificationManager.IMPORTANCE_LOW))
+    }
+    val tap = packageManager.getLaunchIntentForPackage(packageName)?.let {
+      android.app.PendingIntent.getActivity(this, 0, it, android.app.PendingIntent.FLAG_IMMUTABLE)
+    }
+    val n: Notification = NotificationCompat.Builder(this, CHANNEL)
+      .setSmallIcon(R.mipmap.ic_launcher)
+      .setContentTitle("SIMRelay aktif")
+      .setContentText("Terhubung ke perangkat pasangan")
+      .setOngoing(true)
+      .setContentIntent(tap)
+      .build()
+    val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+    ServiceCompat.startForeground(this, 1, n, type)
+    return START_STICKY
+  }
+
+  companion object {
+    private const val CHANNEL = "relay"
+    fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, RelayService::class.java))
+  }
+}

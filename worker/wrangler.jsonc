@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "simrelay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "PAIR", "class_name": "Pair" }]
+  },
+  // Free plan only allows SQLite-backed DOs. We never call ctx.storage.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pair"] }]
+  // Secret DEVICE_KEYS: {"<deviceId>":"<base64 SPKI P-256 public key>", ...}
+  //   wrangler secret put DEVICE_KEYS
+}
