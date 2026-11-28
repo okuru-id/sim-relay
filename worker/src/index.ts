@@ -6,7 +6,10 @@ export interface Env {
 }
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
-const FORWARDED = new Set(["event", "ack"]);
+const INVITE_TTL_MS = 10 * 60_000; // kode undangan antar perangkat, sekali pakai
+const DEVICE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MEMBER = "member:";
+const INVITE = "invite:";
 const WINDOW_MS = 10_000; // kunci pasangan bergilir tiap 10 detik
 const SESSION_TTL_MS = 30_000; // sesi halaman mati bila halaman tidak lagi meminta kunci
 const SID_RE = /^[0-9a-f]{16,64}$/;
@@ -35,24 +38,23 @@ export default {
     if (url.pathname !== "/v1/ws") return new Response("not found", { status: 404 });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
 
-    // One pair per deployment, so one DO instance.
-    const stub = env.PAIR.getByName("pair");
-
-    const deviceId = req.headers.get("x-device-id");
-    const key = req.headers.get("x-key");
-    if (!deviceId || !key) return new Response("unauthorized", { status: 401 });
-    if (!(await acceptKey(stub, key))) return new Response("unauthorized", { status: 401 });
-
-    const fwd = new Request(req);
-    fwd.headers.set("x-device-id", deviceId);
-    return stub.fetch(fwd);
+    // One family group per deployment, so one DO instance. The DO checks the credentials.
+    const deviceId = req.headers.get("x-device-id") ?? "";
+    if (!DEVICE_RE.test(deviceId) || !(req.headers.get("x-token") || req.headers.get("x-key"))) {
+      return new Response("unauthorized", { status: 401 });
+    }
+    return env.PAIR.getByName("pair").fetch(req);
   },
 } satisfies ExportedHandler<Env>;
 
 /**
- * Headers: x-device-id (pengenal perangkat, untuk tagging socket di DO) dan
- * x-key (kunci bergilir hex-32 dari QR salah satu sesi halaman aktif; valid
- * untuk jendela berjalan atau satu sebelumnya).
+ * Handshake headers:
+ * - x-device-id: device id (socket tag).
+ * - x-token: device token from an earlier `welcome` (normal reconnects), or
+ * - x-key: join key — the rotating hex-32 from the status page QR (current or previous
+ *   10 s window of an active page session), or a one-time invite code from a member device.
+ *   A successful join answers with `{"type":"welcome","token"}`.
+ * - x-device-name (URI-encoded), x-public-key: optional, shown to the other members.
  */
 
 /** Kunci jendela berjalan untuk sesi halaman (sid); sekaligus menjaga sesi tetap aktif. */
@@ -67,22 +69,20 @@ async function sessionKey(stub: DurableObjectStub<Pair>, sid: string): Promise<s
   }
 }
 
-/** Terima kunci bila ada sesi halaman aktif yang cocok. */
-async function acceptKey(stub: DurableObjectStub<Pair>, key: string): Promise<boolean> {
-  try {
-    const res = await stub.fetch(new Request("https://pair.internal/internal/accept", { method: "POST", body: key }));
-    if (!res.ok) return false;
-    const { ok } = (await res.json()) as { ok?: boolean };
-    return ok === true;
-  } catch {
-    return false;
-  }
+interface Member {
+  name: string;
+  public_key: string;
+  token_hash: string;
+  joined_at: number;
+  seen_at: number;
 }
 
-/** Live relay between the two devices. Persisted data: the key seed only; active page sessions live in memory. */
+/**
+ * Live relay for one family group (any number of devices).
+ * Persisted: key seed, member registry (token hash, name, public key), pending invites,
+ * and active page sessions (sid → last key request). Messages are never stored.
+ */
 export class Pair extends DurableObject<Env> {
-  /** Sesi halaman aktif (sid → terakhir meminta kunci), memory only. */
-  private sessions = new Map<string, number>();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Answered by the runtime without waking the DO.
@@ -102,82 +102,173 @@ export class Pair extends DurableObject<Env> {
     if (url.pathname === "/internal/derive") {
       const sid = (url.searchParams.get("sid") ?? "").toLowerCase();
       if (!SID_RE.test(sid)) return new Response("bad sid", { status: 400 });
-      this.pruneSessions();
-      this.sessions.set(sid, Date.now());
-      return Response.json({ key: await this.windowKey(sid, Math.floor(Date.now() / WINDOW_MS)) });
+      const now = Date.now();
+      await this.pruneSessions(now);
+      await this.ctx.storage.put(`s:${sid}`, now);
+      return Response.json({ key: await this.windowKey(sid, Math.floor(now / WINDOW_MS)) });
     }
-    if (url.pathname === "/internal/accept") {
-      const presented = await req.text();
-      this.pruneSessions();
-      const win = Math.floor(Date.now() / WINDOW_MS);
-      let ok = false;
-      for (const sid of this.sessions.keys()) {
-        for (const w of [win, win - 1]) {
-          if (await this.sameKey(presented, await this.windowKey(sid, w))) {
-            ok = true;
-            break;
-          }
-        }
-        if (ok) break;
-      }
-      return Response.json({ ok });
-    }
-    const me = req.headers.get("x-device-id")!;;
-    // Replace any older socket of the same device.
-    for (const old of this.ctx.getWebSockets(me)) old.close(4000, "replaced");
+    return this.join(req);
+  }
 
+  private async join(req: Request): Promise<Response> {
+    const me = req.headers.get("x-device-id")!;
+    const token = req.headers.get("x-token");
+    const key = req.headers.get("x-key");
+    const old = await this.ctx.storage.get<Member>(MEMBER + me);
+
+    let newToken: string | null = null;
+    if (token && old && (await this.sameKey(await sha(token), old.token_hash))) {
+      // known device
+    } else if (key && ((await this.pageKeyOk(key)) || (await this.takeInvite(key)))) {
+      newToken = hex(16); // join (or re-join): issue a fresh device token
+    } else {
+      return new Response("unauthorized", { status: 401 });
+    }
+
+    let name = old?.name ?? me;
+    try {
+      name = decodeURIComponent(req.headers.get("x-device-name") ?? "").slice(0, 40) || name;
+    } catch {}
+    const member: Member = {
+      name,
+      public_key: (req.headers.get("x-public-key") ?? "").slice(0, 200) || old?.public_key || "",
+      token_hash: newToken ? await sha(newToken) : old!.token_hash,
+      joined_at: old?.joined_at ?? Date.now(),
+      seen_at: Date.now(),
+    };
+    await this.ctx.storage.put(MEMBER + me, member);
+
+    // Replace any older socket of the same device.
+    for (const s of this.ctx.getWebSockets(me)) s.close(4000, "replaced");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [me]);
-
-    const peer = this.peerSocket(me);
-    send(server, { type: "presence", online: !!peer, at: Date.now() });
-    if (peer) send(peer, { type: "presence", online: true, at: Date.now() });
-
+    if (newToken) send(server, { type: "welcome", token: newToken });
+    await this.broadcastMembers();
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     if (typeof raw !== "string" || raw.length > MAX_MESSAGE_BYTES) return ws.close(1009, "too big");
-    let msg: { type?: string; event_id?: string };
+    let msg: { type?: string; event_id?: string; to?: string; device_id?: string };
     try {
       msg = JSON.parse(raw);
     } catch {
       return ws.close(1003, "bad json");
     }
-    if (!msg.type || !FORWARDED.has(msg.type)) return;
+    const from = this.ctx.getTags(ws)[0];
 
-    const peer = this.peerSocket(this.ctx.getTags(ws)[0]);
-    if (peer) peer.send(raw); // payload is E2EE ciphertext; forwarded as-is
-    else if (msg.type === "event") send(ws, { type: "peer_offline", event_id: msg.event_id });
+    if (msg.type === "event" || msg.type === "ack") {
+      // `to` = one device; no `to` = every other member (events only). `from` is always set here.
+      if (msg.type === "ack" && !msg.to) return;
+      const targets = msg.to ? this.open(msg.to) : this.others(from);
+      if (!targets.length) {
+        if (msg.type === "event") send(ws, { type: "peer_offline", event_id: msg.event_id, to: msg.to ?? null });
+        return;
+      }
+      const out = JSON.stringify({ ...msg, from }); // payload will be E2EE ciphertext; forwarded as-is
+      for (const t of targets) t.send(out);
+    } else if (msg.type === "invite") {
+      // One-time join code for a new device, shown as a QR by this member.
+      const code = hex(16);
+      const expires_at = Date.now() + INVITE_TTL_MS;
+      await this.pruneInvites();
+      await this.ctx.storage.put(INVITE + (await sha(code)), expires_at);
+      send(ws, { type: "invite", code, expires_at });
+    } else if (msg.type === "remove" && msg.device_id && DEVICE_RE.test(msg.device_id)) {
+      // Any member may remove any member (incl. itself = leave); its token stops working.
+      await this.ctx.storage.delete(MEMBER + msg.device_id);
+      for (const s of this.ctx.getWebSockets(msg.device_id)) s.close(4001, "removed");
+      await this.broadcastMembers();
+    }
   }
 
   async webSocketClose(ws: WebSocket) {
     const me = this.ctx.getTags(ws)[0];
     // Closed because the same device reconnected: it is still online.
-    if (this.ctx.getWebSockets(me).some((s) => s !== ws && s.readyState === WebSocket.OPEN)) return;
-    const peer = this.peerSocket(me);
-    if (peer) send(peer, { type: "presence", online: false, at: Date.now() });
+    if (this.open(me).some((s) => s !== ws)) return;
+    const m = await this.ctx.storage.get<Member>(MEMBER + me);
+    if (m) await this.ctx.storage.put(MEMBER + me, { ...m, seen_at: Date.now() });
+    await this.broadcastMembers(ws);
   }
 
   async webSocketError(ws: WebSocket) {
     await this.webSocketClose(ws);
   }
 
-  private peerSocket(me: string): WebSocket | undefined {
-    return this.ctx.getWebSockets().find((s) => this.ctx.getTags(s)[0] !== me && s.readyState === WebSocket.OPEN);
+  /** Sends every connected device the other members with their online state. */
+  private async broadcastMembers(closing?: WebSocket) {
+    const all = await this.ctx.storage.list<Member>({ prefix: MEMBER });
+    const list = [...all].map(([k, m]) => ({ id: k.slice(MEMBER.length), m }));
+    for (const s of this.ctx.getWebSockets()) {
+      if (s === closing || s.readyState !== WebSocket.OPEN) continue;
+      const me = this.ctx.getTags(s)[0];
+      const devices = list
+        .filter((d) => d.id !== me)
+        .map(({ id, m }) => ({
+          device_id: id,
+          name: m.name,
+          public_key: m.public_key,
+          online: this.open(id).some((x) => x !== closing),
+          seen_at: m.seen_at,
+        }));
+      send(s, { type: "members", devices, at: Date.now() });
+    }
   }
 
-  private pruneSessions() {
-    const now = Date.now();
-    for (const [sid, touched] of this.sessions) {
-      if (now - touched > SESSION_TTL_MS) this.sessions.delete(sid);
+  private open(id: string): WebSocket[] {
+    return this.ctx.getWebSockets(id).filter((s) => s.readyState === WebSocket.OPEN);
+  }
+
+  private others(me: string): WebSocket[] {
+    return this.ctx.getWebSockets().filter((s) => this.ctx.getTags(s)[0] !== me && s.readyState === WebSocket.OPEN);
+  }
+
+  /** Rotating key of any active status-page session (current or previous window). */
+  private async pageKeyOk(presented: string): Promise<boolean> {
+    const win = Math.floor(Date.now() / WINDOW_MS);
+    for (const [sid] of await this.pruneSessions(Date.now())) {
+      for (const w of [win, win - 1]) {
+        if (await this.sameKey(presented, await this.windowKey(sid, w))) return true;
+      }
     }
+    return false;
+  }
+
+  /** Single-use invite code. */
+  private async takeInvite(code: string): Promise<boolean> {
+    const k = INVITE + (await sha(code));
+    const exp = await this.ctx.storage.get<number>(k);
+    if (exp === undefined) return false;
+    await this.ctx.storage.delete(k);
+    return exp > Date.now();
+  }
+
+  private async pruneInvites() {
+    const now = Date.now();
+    for (const [k, exp] of await this.ctx.storage.list<number>({ prefix: INVITE })) if (exp <= now) await this.ctx.storage.delete(k);
+  }
+
+  /** Buang sesi kedaluwarsa; kembalikan sesi aktif [sid, terakhir meminta kunci]. */
+  private async pruneSessions(now: number): Promise<Array<[string, number]>> {
+    const stale: string[] = [];
+    const active: Array<[string, number]> = [];
+    for (const [key, touched] of await this.ctx.storage.list({ prefix: "s:" })) {
+      if (now - (touched as number) > SESSION_TTL_MS) stale.push(key);
+      else active.push([key.slice(2), touched as number]);
+    }
+    if (stale.length) await this.ctx.storage.delete(stale);
+    return active;
+  }
+
+  private seedPromise?: Promise<string>;
+
+  private seed(): Promise<string> {
+    return (this.seedPromise ??= this.ctx.storage.get<string>("seed").then((s) => s ?? ""));
   }
 
   /** hex-32 = 16 byte pertama dari SHA-256(seed:sid:windowIndex). */
   private async windowKey(sid: string, win: number): Promise<string> {
-    const seed = (await this.ctx.storage.get<string>("seed")) ?? "";
-    const data = new TextEncoder().encode(`${seed}:${sid}:${win}`);
+    const data = new TextEncoder().encode(`${await this.seed()}:${sid}:${win}`);
     const digest = await crypto.subtle.digest("SHA-256", data);
     return Array.from(new Uint8Array(digest).subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
   }
@@ -190,6 +281,15 @@ export class Pair extends DurableObject<Env> {
     ]);
     return crypto.subtle.timingSafeEqual(a, b);
   }
+}
+
+async function sha(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hex(bytes: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function send(ws: WebSocket, obj: unknown) {
