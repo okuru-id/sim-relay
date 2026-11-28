@@ -6,5 +6,5 @@ export default defineConfig({
   root: "ui",
   plugins: [vue()],
   build: { outDir: "../dist", emptyOutDir: true },
-  server: { port: 5180, strictPort: true, host: "127.0.0.1" },
+  server: { port: 5180, strictPort: true, host: process.env.TAURI_DEV_HOST || "127.0.0.1" },
 });
