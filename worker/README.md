@@ -41,3 +41,30 @@ akan dapat 401 sampai diupdate.
 
 Messages: client sends `event` / `ack` (JSON, ≤64 KB) and text `ping` (auto `pong`).
 Server sends `presence {online, at}` and `peer_offline {event_id}`.
+
+## Deploy ke VM sendiri (Docker)
+
+Kode 100% kompatibel workerd (runtime Workers open-source, dibundel dengan wrangler)
+— dijalankan di container tanpa perubahan kode, lengkap dengan Durable Object + storage:
+
+```bash
+cd worker
+docker compose up -d --build      # relay hidup di http://127.0.0.1:8787
+docker compose logs -f            # ikuti log
+docker compose down               # berhenti (volume relay-data tetap)
+```
+
+- `GET /v1/health` untuk cek hidup; `GET /` halaman status + QR kunci pasangan.
+- State DO (seed kunci, member + token, sesi halaman) persist di volume `relay-data`.
+  **Hapus volume = semua perangkat harus join ulang via QR baru.**
+- Port di-bind ke `127.0.0.1` karena wajib lewat reverse proxy TLS — klien Rust hanya
+  menerima `wss://` ( Tanpa TLS: `ws://` hanya untuk build debug). Contoh Caddy di VM yang sama:
+
+  ```
+  relay.example.com {
+      reverse_proxy 127.0.0.1:8787
+  }
+  ```
+
+  Caddy otomatis HTTPS + mendukung WebSocket. Setelah itu isi relay_url di app
+dengan `wss://relay.example.com/v1/ws`.

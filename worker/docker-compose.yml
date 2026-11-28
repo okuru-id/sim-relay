@@ -1,0 +1,27 @@
+services:
+  simrelay-worker:
+    build: .
+    container_name: simrelay-worker
+    restart: unless-stopped
+    ports:
+      # Bind ke loopback saja; diakses reverse proxy (Caddy/nginx) di VM yang sama.
+      # Tanpa reverse proxy: ganti jadi "8787:8787" (HTTP pola, hanya untuk uji coba).
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # State DO (seed kunci, member, token, sesi halaman) persist antar restart.
+      - relay-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8787/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  relay-data:
