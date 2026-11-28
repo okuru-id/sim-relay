@@ -1,6 +1,6 @@
 # PRD — SIMRelay Family v2
 
-**Status:** Final draft for engineering validation  
+**Status:** Digantikan oleh `PRD_SIMRelay_v3_Live_Relay.md` (arsip, tidak dipakai lagi)  
 **Tanggal:** 28 November 2026  
 **Produk:** Dua aplikasi Android (build APK yang sama) + Cloudflare Workers + Workers KV  
 **Distribusi:** Private signed APK (penggunaan keluarga), bukan publikasi Google Play pada MVP  

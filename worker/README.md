@@ -26,9 +26,10 @@ tidak dipakai lagi dan boleh dihapus (`wrangler secret delete DEVICE_KEYS`).
 
 `GET /` menyajikan halaman status sederhana (HTML inline, tanpa build step, ikut tema terang/gelap):
 indikator relay online, latensi, jam server, URL `wss://…/v1/ws` yang bisa disalin, dan ringkasan protokol.
-Ada juga kartu **Kunci pasangan**: QR berisi kunci bergilir (hex-32, unik per tab,
-berganti tiap 10 detik via `GET /v1/key?sid=…`), lengkap dengan teks kunci dan
-tombol salin.
+Ada juga kartu **Kunci pasangan**: QR berisi URL relay + kunci bergilir
+(`{"t":"simrelay-join","v":2,"u":"wss://…/v1/ws","k":<hex-32>}`, sama dengan QR undangan app;
+kunci unik per tab, berganti tiap 10 detik via `GET /v1/key?sid=…`), lengkap dengan teks kunci dan
+tombol salin. Di belakang reverse proxy TLS, URL di QR memakai `wss://` bila proxy mengirim `x-forwarded-proto: https`.
 Halaman ini memanggil `GET /v1/health` (JSON `{ ok, ts }`) tiap 10 detik. Tidak ada data perangkat yang ditampilkan.
 
 ## Handshake (grup keluarga, banyak perangkat)
@@ -48,6 +49,7 @@ DO menyimpan seed kunci, daftar anggota (`member:<id>` → nama, public key, **h
 
 Klien → server (JSON ≤ 64 KB, plus teks `ping` → `pong` otomatis):
 - `event` — `to` opsional: satu perangkat; tanpa `to` = semua anggota lain yang online.
+  App mengirim `{type, event_id, to, c}`: `c` = ciphertext E2EE (lihat `app/README.md`); relay tidak bisa membacanya.
 - `ack` — wajib `to` (= `from` event yang di-ack).
 - `invite` — minta kode undangan → balasan `{"type":"invite","code","expires_at"}`.
 - `remove {device_id}` — keluarkan anggota (id sendiri = keluar); socket-nya ditutup kode `4001`.

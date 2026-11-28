@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, defineAsyncComponent } from "vue";
-import { IconHome, IconMessage, IconMapPin, IconUser, IconRefresh, IconMinus, IconX, IconWifi, IconWifiOff } from "@tabler/icons-vue";
-import { state, go, cancelScan, refresh, toast, hhmm } from "./store.js";
+import { IconHome, IconMessage, IconMapPin, IconUser, IconRefresh, IconMinus, IconX, IconWifi, IconWifiOff, IconSun, IconMoon, IconBell } from "@tabler/icons-vue";
+import { state, go, cancelScan, refresh, toast, hhmm, isDark, toggleTheme, hasUnread } from "./store.js";
 import Home from "./pages/Home.vue";
 import Sms from "./pages/Sms.vue";
 const Location = defineAsyncComponent(() => import("./pages/Location.vue")); // map libs load only when opened
@@ -41,7 +41,9 @@ async function onEnd() {
   if (pull.value < PULL_AT) { pull.value = 0; return; }
   busy.value = true;
   pull.value = PULL_AT;
+  const spin = new Promise((r) => setTimeout(r, 700)); // keep the spinner visible even if refresh is instant
   try { await refresh(); } catch (e) { toast(String(e)); }
+  await spin;
   busy.value = false;
   pull.value = 0;
 }
@@ -59,10 +61,12 @@ onUnmounted(() => { removeEventListener("touchstart", onStart); removeEventListe
     <IconRefresh :style="{ transform: busy ? '' : `rotate(${pull * 3.6}deg)` }" />
   </div>
   <header v-if="desktop" class="titlebar" data-tauri-drag-region>
-    <time data-tauri-drag-region>{{ hhmm(state.now) }}</time>
+    <span class="tb-left" data-tauri-drag-region><time data-tauri-drag-region>{{ hhmm(state.now) }}</time>
+      <component :is="state.online ? IconWifi : IconWifiOff" class="sig" :class="{ off: !state.online }" :aria-label="state.online ? 'Wi-Fi tersambung' : 'Offline'" data-tauri-drag-region /></span>
     <span class="island" aria-hidden="true"></span>
     <span class="win-btns">
-      <component :is="state.online ? IconWifi : IconWifiOff" class="sig" :class="{ off: !state.online }" :aria-label="state.online ? 'Wi-Fi tersambung' : 'Offline'" data-tauri-drag-region />
+      <button aria-label="Ganti tema" @click="toggleTheme"><component :is="isDark ? IconSun : IconMoon" /></button>
+      <button aria-label="Notifikasi" class="bell" @click="go('sms')"><IconBell /><i v-if="hasUnread"></i></button>
       <button aria-label="Minimalkan" @click="win()?.minimize()"><IconMinus /></button>
       <button aria-label="Tutup" class="close" @click="win()?.close()"><IconX /></button>
     </span>

@@ -4,11 +4,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** Restarts forwarding after a reboot or an app update, without the user opening the app. */
+/** Restarts forwarding after a reboot, an app update, or a watchdog tick, without opening the app. */
 class BootReceiver : BroadcastReceiver() {
   override fun onReceive(ctx: Context, intent: Intent) {
-    if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-      RelayService.start(ctx)
+    when (intent.action) {
+      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+        RelayService.start(ctx)
+        Watchdog.schedule(ctx)
+      }
+      // May be refused while the app is battery-optimised (Android 12+ background FGS rule).
+      Watchdog.ACTION -> runCatching { RelayService.start(ctx) }
     }
   }
 }

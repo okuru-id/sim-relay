@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 mod android;
+mod crypto;
 mod db;
 mod relay;
 
@@ -19,17 +20,86 @@ struct SettingsView {
     name: String,
     public_key: String,
     share_location: bool,
+    loc_every_min: u32,
+    share_status: bool,
+    paused: bool,
 }
 
 #[tauri::command]
 fn get_settings(relay: R) -> SettingsView {
     let s = relay.settings.lock().unwrap().clone();
-    SettingsView { relay_url: s.relay_url, device_id: s.device_id, name: s.name, public_key: relay.public_key(), share_location: s.share_location }
+    SettingsView {
+        relay_url: s.relay_url,
+        device_id: s.device_id,
+        name: s.name,
+        public_key: relay.public_key(),
+        share_location: s.share_location,
+        loc_every_min: s.loc_every_min,
+        share_status: s.share_status,
+        paused: s.paused,
+    }
 }
 
 #[tauri::command]
 fn set_share_location(relay: R, on: bool) -> Result<(), String> {
     relay.set_share_location(on)
+}
+
+/// Check-in interval while sharing location, 15–120 minutes.
+#[tauri::command]
+fn set_loc_every(relay: R, min: u32) -> Result<(), String> {
+    relay.update_settings(|s| s.loc_every_min = min.clamp(15, 120))
+}
+
+/// Consent: share battery + network status with the group.
+#[tauri::command]
+fn set_share_status(relay: R, on: bool) -> Result<(), String> {
+    relay.update_settings(|s| s.share_status = on)
+}
+
+/// "Jeda": stop sharing everything (SMS, location, status) until resumed.
+#[tauri::command]
+fn set_paused(relay: R, on: bool) -> Result<(), String> {
+    relay.update_settings(|s| s.paused = on)
+}
+
+/// Battery/network per device (own one included): `{batt, charging, net, signal, sim, bg_ok, maker, at}`.
+#[tauri::command]
+fn get_statuses(relay: R) -> Value {
+    Value::Object(relay.statuses.lock().unwrap().clone())
+}
+
+/// SMS this phone forwarded, with delivery status (`pending`, `delivered`, `expired`).
+#[tauri::command]
+fn list_sent(relay: R) -> Vec<Value> {
+    relay.db.sent_list()
+}
+
+#[tauri::command]
+fn get_places(relay: R) -> Vec<Value> {
+    relay.places.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn add_place(relay: R, name: String, lat: f64, lon: f64) -> Result<Value, String> {
+    relay.add_place(&name, lat, lon)
+}
+
+#[tauri::command]
+fn remove_place(relay: R, id: String) {
+    relay.remove_place(&id);
+}
+
+/// Opens the phone dialer with the emergency number (never calls by itself).
+#[tauri::command]
+fn dial_emergency(relay: R) {
+    relay.call_android_pub("dialEmergency");
+}
+
+/// Asks Android to stop battery optimisation for the app (keeps the relay alive).
+#[tauri::command]
+fn request_bg_exempt(relay: R) {
+    relay.call_android_pub("requestBatteryExemption");
 }
 
 /// Sends SOS to every member; returns how many devices it was queued for.
@@ -83,7 +153,7 @@ async fn test_connection(relay: R<'_>) -> Result<String, String> {
 #[tauri::command]
 fn send_test(relay: R) -> Result<String, String> {
     let id = relay::event_id();
-    relay.send(serde_json::json!({"type": "event", "event_id": id, "event_type": "test"}).to_string())?;
+    relay.send_live(None, serde_json::json!({"event_id": id, "event_type": "test"}))?;
     Ok(id)
 }
 
@@ -143,6 +213,82 @@ fn remove_member(relay: R, device_id: String) -> Result<(), String> {
     relay.remove_member(&device_id)
 }
 
+/// Linux autostart entry (XDG): starts hidden in the tray at login.
+#[cfg(target_os = "linux")]
+fn autostart_file() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(Into::into).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("autostart/simrelay.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn write_autostart(on: bool) -> Result<(), String> {
+    let f = autostart_file().ok_or("Folder konfigurasi tidak ditemukan")?;
+    if !on {
+        let _ = std::fs::remove_file(f);
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=SIMRelay\nComment=Relay SMS & keamanan keluarga\nExec=\"{}\" --hidden\nIcon=simrelay\nX-GNOME-Autostart-enabled=true\nTerminal=false\n",
+        exe.display()
+    );
+    std::fs::write(f, entry).map_err(|e| e.to_string())
+}
+
+/// Desktop: run at login (hidden in the tray). Mobile: always false.
+#[tauri::command]
+fn get_autostart() -> bool {
+    #[cfg(target_os = "linux")]
+    return autostart_file().is_some_and(|f| f.exists());
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return write_autostart(on);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = on;
+        Err("Hanya untuk desktop".into())
+    }
+}
+
+/// Tray icon (desktop): click or "Buka" shows the window, "Keluar" really quits.
+#[cfg(desktop)]
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    fn show(app: &tauri::AppHandle) {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+    let open = MenuItem::with_id(app, "open", "Buka SIMRelay", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().cloned().expect("app icon"))
+        .tooltip("SIMRelay")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id().as_ref() {
+            "open" => show(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|t, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show(t.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -156,7 +302,54 @@ pub fn run() {
             let relay = relay::core(app.path().app_data_dir()?);
             relay.attach(app.handle().clone());
             app.manage(relay);
+            // Desktop "Pindai QR" uses the PC camera via getUserMedia; WebKitGTK denies it unless allowed here.
+            #[cfg(target_os = "linux")]
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.with_webview(|wv| {
+                    use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, WebViewExt};
+                    use webkit2gtk::glib::object::Cast;
+                    let v = wv.inner();
+                    if let Some(s) = WebViewExt::settings(&v) { s.set_enable_media_stream(true); }
+                    // Fixed phone-sized frame: no page zoom (touchpad pinch, or any zoom-level change).
+                    use gtk::prelude::WidgetExt;
+                    v.connect_event(|_, e| {
+                        if e.event_type() == gtk::gdk::EventType::TouchpadPinch { gtk::glib::Propagation::Stop } else { gtk::glib::Propagation::Proceed }
+                    });
+                    v.connect_zoom_level_notify(|v| if v.zoom_level() != 1.0 { v.set_zoom_level(1.0) });
+                    v.connect_permission_request(|_, req| {
+                        if req.downcast_ref::<UserMediaPermissionRequest>().is_none() { return false; }
+                        req.allow();
+                        true
+                    });
+                });
+            }
+            #[cfg(desktop)]
+            tray(app)?;
+            // Desktop: autostart on by default (once; the user can turn it off in Profil).
+            // Started at login with --hidden: stay in the tray, no window.
+            #[cfg(target_os = "linux")]
+            {
+                let flag = app.path().app_data_dir()?.join("autostart_init");
+                if !flag.exists() && write_autostart(true).is_ok() {
+                    let _ = std::fs::write(flag, "1");
+                }
+                if std::env::args().any(|a| a == "--hidden") {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                }
+            }
             Ok(())
+        })
+        // Desktop: closing the window only hides it; the relay keeps running in the tray.
+        .on_window_event(|w, e| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+            #[cfg(mobile)]
+            let _ = (w, e);
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
@@ -175,7 +368,19 @@ pub fn run() {
             clear_local_data,
             invite,
             apply_qr,
-            remove_member
+            remove_member,
+            set_loc_every,
+            set_share_status,
+            set_paused,
+            get_statuses,
+            list_sent,
+            get_places,
+            add_place,
+            remove_place,
+            dial_emergency,
+            request_bg_exempt,
+            get_autostart,
+            set_autostart
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

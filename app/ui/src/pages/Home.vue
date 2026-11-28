@@ -22,12 +22,26 @@ const up = (e) => {
   if (Math.abs(dx) > 40) { swiped = true; slide(dx < 0 ? 1 : -1); }
 };
 const open = () => { if (!swiped) go("pairing"); };
+// Touchpad two-finger swipe / horizontal scroll (desktop): one card per gesture.
+let wx = 0, wLock = 0;
+const wheel = (e) => {
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return; // vertical: let the page scroll
+  e.preventDefault();
+  if (Date.now() < wLock) return;
+  wx += e.deltaX;
+  if (Math.abs(wx) > 40) { slide(wx > 0 ? 1 : -1); wx = 0; wLock = Date.now() + 450; }
+};
 const depth = (i) => {
   const d = i - active.value;
   return { "--d": Math.max(d, 0), opacity: d < 0 ? 0 : d > 2 ? 0 : 1 - d * 0.3, zIndex: 10 - Math.abs(d),
     transform: d < 0 ? "translateX(-110%) rotate(-4deg)" : `translateX(${Math.min(d, 2) * 12}px) scale(${1 - Math.min(d, 2) * 0.06})`,
     pointerEvents: d === 0 ? "auto" : "none" };
 };
+// Battery/signal a member last reported (PRD F11/F12); "–" until it does, never made up.
+const devOf = (m) => state.statuses[m.device_id] || {};
+const battTxt = (m) => (devOf(m).batt == null ? "–" : `${devOf(m).batt}%${devOf(m).charging ? "⚡" : ""}`);
+const NET = { wifi: "Wi-Fi", cell: "Seluler", none: "Offline", other: "Online" };
+const netTxt = (m) => { const d = devOf(m); return !d.net ? "–" : d.net === "cell" && d.signal != null ? `${d.signal}/4` : NET[d.net] || "–"; };
 const onlineCount = computed(() => members.value.filter((m) => m.online).length);
 const heroSub = computed(() =>
   !s.value.joined ? "Belum bergabung ke grup" : !s.value.connected ? (s.value.last_error ? "Relay terputus" : "Menghubungkan…")
@@ -72,7 +86,7 @@ const today = computed(() => {
       </div>
     </div>
 
-    <div v-if="members.length" class="peer-stack" :class="{ multi: members.length > 1 }" @pointerdown="down" @pointerup="up" @pointercancel="x0 = null">
+    <div v-if="members.length" class="peer-stack" :class="{ multi: members.length > 1 }" @pointerdown="down" @pointerup="up" @pointercancel="x0 = null" @wheel="wheel">
     <button v-for="(m, i) in members" :key="m.device_id" class="peer-card" :style="depth(i)" :tabindex="i === active ? 0 : -1" :aria-hidden="i !== active" @click="open">
       <svg class="peer-hills" viewBox="0 0 240 160" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
         <path d="M0 160C40 120 70 70 120 64s80 30 120 10v86z" fill="#ffffff" fill-opacity=".05"/>
@@ -93,8 +107,8 @@ const today = computed(() => {
         <IconChevronRight class="chev" />
       </span>
       <span class="peer-stats">
-        <span><IconBattery3 class="batt" /><b>–</b></span>
-        <span><IconAntennaBars5 /><b>–</b></span>
+        <span :title="devOf(m).at ? `Dilaporkan ${ago(devOf(m).at)}` : 'Belum ada laporan'"><IconBattery3 class="batt" /><b>{{ battTxt(m) }}</b></span>
+        <span :title="devOf(m).sim === false ? 'SIM target tidak terpasang' : ''"><IconAntennaBars5 /><b>{{ netTxt(m) }}</b></span>
         <span><IconRefresh /><small>Sinkron<br>{{ s.connected && m.online ? "aktif" : ago(m.seen_at) }}</small></span>
       </span>
     </button>

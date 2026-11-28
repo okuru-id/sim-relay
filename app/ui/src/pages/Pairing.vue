@@ -56,15 +56,16 @@ onUnmounted(() => clearInterval(tick));
     <div class="card form stack">
       <div v-if="joined" class="peer-row">
         <span class="peer-phone sm"><IconDeviceMobile /></span>
-        <span class="rt"><b>{{ state.myName || "HP ini" }}</b><small>{{ state.status.is_main ? "Utama · " : "" }}{{ state.status.connected ? "tersambung ke relay" : "menghubungkan…" }}</small></span>
+        <span class="rt"><b>{{ state.myName || "HP ini" }}</b><small>{{ state.status.is_main ? "Utama · " : "" }}{{ state.status.connected ? "tersambung ke relay" : "menghubungkan…" }}</small><small v-if="state.status.fingerprint" class="fp">Kunci {{ state.status.fingerprint }}</small></span>
         <span class="pill" :class="{ muted: !state.status.connected }">{{ state.status.connected ? "Online" : "Offline" }}</span>
         <span class="icon-btn me-mark" title="HP ini" aria-label="HP ini"><IconUserCircle /></span>
       </div>
       <p v-if="!joined" class="hint" style="margin:0">HP ini belum bergabung. Pindai QR di halaman Worker, atau QR undangan dari HP keluarga yang sudah bergabung.</p>
       <p v-else-if="!members.length" class="hint" style="margin:0">Belum ada perangkat lain. Undang HP keluarga dengan QR di bawah.</p>
+      <p v-else class="hint" style="margin:0">Pesan dienkripsi ujung-ke-ujung. Cocokkan kode <b>Kunci</b> tiap perangkat dengan yang tampil di HP-nya sendiri.</p>
       <div v-for="m in members" :key="m.device_id" class="peer-row">
         <span class="peer-phone sm"><IconDeviceMobile /></span>
-        <span class="rt"><b>{{ memberName(m) }}</b><small>{{ m.main ? "Utama · " : "" }}{{ m.device_id }} · {{ m.online ? "online" : `terakhir ${ago(m.seen_at)}` }}</small></span>
+        <span class="rt"><b>{{ memberName(m) }}</b><small>{{ m.main ? "Utama · " : "" }}{{ m.device_id }} · {{ m.online ? "online" : `terakhir ${ago(m.seen_at)}` }}</small><small v-if="m.key_changed" class="fp bad">Kunci berubah: pesan dihentikan. Keluarkan lalu undang ulang.</small><small v-else-if="m.fingerprint" class="fp">Kunci {{ m.fingerprint }}</small></span>
         <span class="pill" :class="{ muted: !m.online }">{{ m.online ? "Online" : "Offline" }}</span>
         <button v-if="!m.main" class="icon-btn" :aria-label="`Keluarkan ${memberName(m)}`" @click="remove(m)"><IconTrash /></button>
         <span v-else class="icon-btn" title="Perangkat utama tidak bisa dikeluarkan"><IconCrown /></span>
@@ -87,7 +88,7 @@ onUnmounted(() => clearInterval(tick));
     <h2 class="sec">{{ joined ? "Pindah / gabung ulang" : "Gabung ke grup" }}</h2>
     <div class="card form stack">
       <button class="btn" :class="{ ghost: joined }" @click="scan"><IconScan /> Pindai QR</button>
-      <p class="hint" style="margin:0">QR undangan dari HP anggota, atau QR kunci di halaman Worker (isi URL relay dulu di Pengaturan Koneksi).</p>
+      <p class="hint" style="margin:0">QR undangan dari HP anggota, atau QR di halaman Worker (URL relay ikut terisi otomatis).</p>
       <label>Atau tempel isi kode<textarea v-model="pasted" rows="3" placeholder='{"t":"simrelay-join",…} atau kunci 32 karakter'></textarea></label>
       <button class="btn ghost" :disabled="!pasted.trim()" @click="apply(pasted)"><IconClipboardText /> Terapkan</button>
     </div>

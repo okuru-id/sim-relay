@@ -1,9 +1,10 @@
 import qrcode from "qrcode-generator";
 
-/** SVG QR dari sebuah kunci (hex-32). */
-export function keyQrSvg(key: string): string {
+/** SVG QR berisi URL relay + kunci (format sama dengan QR undangan app), jadi app belum
+ *  dikonfigurasi pun langsung terisi URL-nya saat scan. */
+export function keyQrSvg(key: string, wsUrl: string): string {
   const qr = qrcode(0, "M");
-  qr.addData(key);
+  qr.addData(JSON.stringify({ t: "simrelay-join", v: 2, u: wsUrl, k: key }));
   qr.make();
   return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
 }
@@ -118,7 +119,7 @@ export function renderStatusPage(origin: string): string {
       <code id="key">…</code>
       <button id="copy-key" type="button">Salin</button>
     </div>
-    <p class="hint">Kunci <b>unik per halaman ini</b> dan berganti otomatis tiap 10 detik — scan langsung lalu hubungkan app. Di app SIMRelay: <b>Koneksi → Pindai QR</b>.</p>
+    <p class="hint">Kunci <b>unik per halaman ini</b> dan berganti otomatis tiap 10 detik — scan langsung lalu hubungkan app. QR sudah berisi URL relay, jadi tidak perlu mengisi URL di app. Di app SIMRelay: <b>Koneksi → Pindai QR</b>.</p>
   </div>
 
   <div class="card">

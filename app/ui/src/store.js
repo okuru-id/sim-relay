@@ -21,6 +21,12 @@ export const state = reactive({
   toast: "",
   locations: {}, // device_id -> { lat, lon, acc, at } | { off, at }
   shareLocation: false,
+  locEvery: 60, // check-in interval (minutes) while sharing
+  shareStatus: true, // consent: battery + network to the group
+  paused: false, // "Jeda": nothing shared until resumed
+  statuses: {}, // device_id -> { batt, charging, net, signal, sim, bg_ok, maker, at }
+  sent: [], // SMS this phone forwarded: { event_id, sender, body, at, status }
+  places: [], // geofence places: { id, name, lat, lon, r }
   myId: "",
   openMsg: null, // SMS shown in the detail sheet
   dialog: null, // in-app confirm sheet: { title, text, ok, done }
@@ -85,7 +91,9 @@ if (theme.chosen) document.documentElement.dataset.theme = theme.chosen;
 
 /* ---------- QR: camera scan + joining the group ---------- */
 // Camera renders behind the (transparent) WebView; App.vue draws the viewfinder + cancel button.
+const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
 export async function scanQr() {
+  if (!mobile) return scanQrDesktop();
   const perm = await invoke("plugin:barcode-scanner|request_permissions");
   if (perm?.camera && perm.camera !== "granted") throw "Izin kamera ditolak";
   state.scanning = true;
@@ -98,7 +106,45 @@ export async function scanQr() {
     document.documentElement.classList.remove("scanning");
   }
 }
-export const cancelScan = () => invoke("plugin:barcode-scanner|cancel").catch(() => {});
+// Desktop: PC webcam via getUserMedia, decoded with jsQR; the <video> sits under App.vue's viewfinder.
+let stopDesktopScan = null;
+async function scanQrDesktop() {
+  if (!navigator.mediaDevices?.getUserMedia) throw "Kamera tidak tersedia";
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+  catch { throw "Kamera tidak bisa dibuka (tidak ada kamera atau izin ditolak)"; }
+  const { default: jsQR } = await import("jsqr");
+  const video = Object.assign(document.createElement("video"), { srcObject: stream, muted: true, playsInline: true, className: "scan-video" });
+  document.body.append(video);
+  state.scanning = true;
+  document.documentElement.classList.add("scanning");
+  const cv = document.createElement("canvas");
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  try {
+    await video.play();
+    return await new Promise((resolve, reject) => {
+      stopDesktopScan = () => reject("cancelled");
+      const tick = () => {
+        if (!state.scanning) return;
+        if (video.videoWidth) {
+          cv.width = video.videoWidth; cv.height = video.videoHeight;
+          ctx.drawImage(video, 0, 0);
+          const r = jsQR(ctx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height);
+          if (r?.data) return resolve(r.data);
+        }
+        setTimeout(tick, 150);
+      };
+      tick();
+    });
+  } finally {
+    stopDesktopScan = null;
+    stream.getTracks().forEach((t) => t.stop());
+    video.remove();
+    state.scanning = false;
+    document.documentElement.classList.remove("scanning");
+  }
+}
+export const cancelScan = () => (stopDesktopScan ? stopDesktopScan() : invoke("plugin:barcode-scanner|cancel").catch(() => {}));
 
 /** Applies scanned/pasted QR text (status-page key or a member's invite) and joins. */
 export async function applyQr(text) {
@@ -107,7 +153,10 @@ export async function applyQr(text) {
 }
 
 /* ---------- inbox (SQLite on the Rust side: persisted, deduped, acked there) ---------- */
-const toMsg = (i) => ({ id: i.event_id, sender: i.sender, body: i.body, sim: i.sim_label, kind: i.sim_label === "SOS" ? "sos" : isOtp(i.body) ? "otp" : "info", at: i.at, unread: !i.read });
+// Inbox rows are SMS plus activity (SOS, battery, system, places); sim_label tells them apart.
+const KINDS = { SOS: "sos", Baterai: "battery", Sistem: "system", Tempat: "place" };
+export const isAlert = (m) => m.kind !== "otp" && m.kind !== "info";
+const toMsg = (i) => ({ id: i.event_id, sender: i.sender, body: i.body, sim: i.sim_label, kind: KINDS[i.sim_label] || (isOtp(i.body) ? "otp" : "info"), at: i.at, unread: !i.read });
 // Pull-to-refresh: reload status + inbox; if joined but offline, retry the connection (max ~5s).
 export async function refresh() {
   const [st] = await Promise.all([invoke("get_status"), loadInbox()]);
@@ -120,6 +169,7 @@ export async function refresh() {
 
 export async function loadInbox() {
   try { state.messages = (await invoke("list_inbox")).map(toMsg); } catch {}
+  try { state.sent = await invoke("list_sent"); } catch {}
 }
 function onInboxNew(i) {
   if (state.messages.some((m) => m.id === i.event_id)) return;
@@ -140,7 +190,11 @@ export function boot() {
   }).catch(() => {});
   if (!T) return;
   invoke("get_status").then((s) => (state.status = s));
-  T.event.listen("relay-status", (e) => (state.status = e.payload));
+  T.event.listen("relay-status", (e) => {
+    // Outbox changed = something forwarded/acked/expired: refresh the sent list's badges.
+    if (e.payload.outbox !== state.status.outbox) invoke("list_sent").then((v) => (state.sent = v)).catch(() => {});
+    state.status = e.payload;
+  });
   T.event.listen("relay-message", (e) => {
     const m = e.payload;
     if (m.type === "event" && m.event_type === "test") toast("Event tes diterima");
@@ -148,6 +202,9 @@ export function boot() {
     if (m.type === "error" && m.message) toast(m.message);
   });
   T.event.listen("inbox-new", (e) => onInboxNew(e.payload));
+  T.event.listen("dev-status", (e) => (state.statuses = { ...state.statuses, [e.payload.device_id]: e.payload.status }));
+  invoke("get_statuses").then((v) => (state.statuses = v)).catch(() => {});
+  invoke("get_places").then((v) => (state.places = v)).catch(() => {});
   T.event.listen("location", (e) => (state.locations = { ...state.locations, [e.payload.device_id]: e.payload.loc }));
   invoke("get_locations").then((l) => (state.locations = l)).catch(() => {});
   loadInbox();
@@ -155,6 +212,9 @@ export function boot() {
     state.myName = s.name;
     state.myId = s.device_id;
     state.shareLocation = !!s.share_location;
+    state.locEvery = s.loc_every_min || 60;
+    state.shareStatus = s.share_status !== false;
+    state.paused = !!s.paused;
     if (!s.relay_url) go("connection"); // onboarding: relay first
   }).catch(() => {});
 }

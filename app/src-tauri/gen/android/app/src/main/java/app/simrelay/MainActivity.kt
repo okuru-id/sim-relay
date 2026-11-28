@@ -23,6 +23,7 @@ class MainActivity : TauriActivity() {
     }
     requestMissingPermissions()
     RelayService.start(this)
+    Watchdog.schedule(this)
   }
 
   override fun onResume() {
@@ -43,6 +44,7 @@ class MainActivity : TauriActivity() {
       Core.requestLocation()
       requestLocationPermission() // next step: "Selalu izinkan" for sharing while closed
     }
+    if (requestCode == REQ_FOREGROUND && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) Core.requestLocation()
   }
 
   /** Foreground location first; then background (Android shows "Selalu izinkan" as its own step). */
@@ -55,11 +57,20 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /** Only "while using the app" access: enough to show this phone on the map. */
+  fun requestForegroundLocation() {
+    val granted = { p: String -> ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED }
+    if (!granted(Manifest.permission.ACCESS_FINE_LOCATION) && !granted(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+      requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), REQ_FOREGROUND)
+    }
+  }
+
   companion object {
     /** The visible activity, for permission prompts started from the Rust core. */
     @Volatile var current: MainActivity? = null
     private const val REQ_LOCATION = 2
     private const val REQ_BACKGROUND = 3
+    private const val REQ_FOREGROUND = 4
   }
 
   private fun requestMissingPermissions() {

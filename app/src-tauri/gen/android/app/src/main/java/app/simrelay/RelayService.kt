@@ -23,15 +23,18 @@ class RelayService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val nm = getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= 26) {
-      nm.createNotificationChannel(NotificationChannel(CHANNEL, "Koneksi relay", NotificationManager.IMPORTANCE_LOW))
+      nm.deleteNotificationChannel("relay") // old LOW-importance channel; importance can't be changed in place
+      nm.createNotificationChannel(NotificationChannel(CHANNEL, "Layanan latar belakang", NotificationManager.IMPORTANCE_MIN))
     }
     val tap = packageManager.getLaunchIntentForPackage(packageName)?.let {
       android.app.PendingIntent.getActivity(this, 0, it, android.app.PendingIntent.FLAG_IMMUTABLE)
     }
     val n: Notification = NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_simrelay)
-      .setContentTitle("SIMRelay aktif")
-      .setContentText("Terhubung ke perangkat pasangan")
+      .setContentTitle("SIMRelay berjalan")
+      .setContentText("Siap meneruskan SMS")
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .setShowWhen(false)
       .setOngoing(true)
       .setContentIntent(tap)
       .build()
@@ -42,7 +45,7 @@ class RelayService : Service() {
   }
 
   companion object {
-    private const val CHANNEL = "relay"
+    private const val CHANNEL = "relay_min"
     fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, RelayService::class.java))
   }
 }

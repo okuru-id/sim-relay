@@ -17,6 +17,9 @@ const SID_RE = /^[0-9a-f]{16,64}$/;
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    // Behind a TLS reverse proxy (Docker/Caddy) the Worker sees http://; trust the proxy's scheme.
+    if (req.headers.get("x-forwarded-proto") === "https") url.protocol = "https:";
+    const wsUrl = url.origin.replace(/^http/, "ws") + "/v1/ws";
 
     // Halaman status sederhana (QR kunci dirender oleh JS via /v1/key) + health.
     if (req.method === "GET" && url.pathname === "/") {
@@ -29,7 +32,7 @@ export default {
       if (!SID_RE.test(sid)) return new Response("bad sid", { status: 400 });
       const pairKey = await sessionKey(env.PAIR.getByName("pair"), sid);
       if (!pairKey) return new Response("relay key unavailable", { status: 500 });
-      return Response.json({ key: pairKey, svg: keyQrSvg(pairKey) }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ key: pairKey, svg: keyQrSvg(pairKey, wsUrl) }, { headers: { "cache-control": "no-store" } });
     }
     if (req.method === "GET" && url.pathname === "/v1/health") {
       return Response.json({ ok: true, ts: Date.now() }, { headers: { "cache-control": "no-store" } });
@@ -165,7 +168,7 @@ export class Pair extends DurableObject<Env> {
         if (msg.type === "event") send(ws, { type: "peer_offline", event_id: msg.event_id, to: msg.to ?? null });
         return;
       }
-      const out = JSON.stringify({ ...msg, from }); // payload will be E2EE ciphertext; forwarded as-is
+      const out = JSON.stringify({ ...msg, from }); // payload is E2EE ciphertext (`c`); forwarded as-is
       for (const t of targets) t.send(out);
     } else if (msg.type === "invite") {
       // One-time join code for a new device, shown as a QR by this member.

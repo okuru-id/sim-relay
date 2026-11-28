@@ -9,11 +9,13 @@
     "build": "npm run build:linux && npm run build:apk",
     "build:ui": "vite build",
     "build:linux": "sh scripts/build-linux.sh",
-    "build:apk": "ANDROID_HOME=\"${ANDROID_HOME:-$HOME/Android/Sdk}\" NDK_HOME=\"${NDK_HOME:-$HOME/Android/Sdk/ndk/28.2.13676358}\" JAVA_HOME=\"${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}\" tauri android build --apk"
+    "build:apk": "sh scripts/build-apk.sh",
+    "build:app": "npm run build:apk --"
   },
   "dependencies": {
     "@maplibre/maplibre-gl-leaflet": "^0.1.4",
     "@tabler/icons-vue": "3.53.0",
+    "jsqr": "^1.4.0",
     "leaflet": "1.9.4",
     "maplibre-gl": "^5.24.1",
     "qrcode": "1.5.4",

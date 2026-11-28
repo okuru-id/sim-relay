@@ -99,7 +99,7 @@ async function clearData() {
       <label>Device ID<input v-model="form.id" autocapitalize="off" spellcheck="false"></label>
       <p class="presence link-state" :class="link.cls"><i></i><span>{{ link.text }}</span></p>
       <button v-if="state.status.joined" class="btn ghost danger" @click="disconnect"><IconPlugConnectedX /> Putuskan</button>
-      <button v-else class="btn" :disabled="!form.url" @click="scanKey"><IconScan /> Pindai QR untuk menyambung</button>
+      <button v-else class="btn" @click="scanKey"><IconScan /> Pindai QR untuk menyambung</button>
       <div class="actions">
         <button class="btn" @click="onSave">Simpan</button>
         <button class="btn ghost" :disabled="testing" @click="onTest">Tes koneksi</button>
@@ -108,8 +108,7 @@ async function clearData() {
     </div>
 
     <div class="card form stack">
-      <p class="hint" style="margin:0">{{ state.status.joined ? "HP ini sudah bergabung ke grup (token tersimpan)." : "Belum bergabung. Simpan URL di atas, lalu pindai QR kunci yang tampil di halaman Worker." }}</p>
-      <button class="btn ghost" @click="scanKey"><IconScan /> Pindai QR kunci</button>
+      <p class="hint" style="margin:0">{{ state.status.joined ? "HP ini sudah bergabung ke grup (token tersimpan)." : "Belum bergabung. Pindai QR di atas (URL relay ikut terisi otomatis), atau ketik kunci dari halaman Worker." }}</p>
       <label>Atau ketik kunci<input v-model="joinKey" placeholder="32 karakter dari halaman Worker" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="200"></label>
       <button class="btn" :disabled="!joinKey.trim()" @click="joinWithKey"><IconKey /> Gabung dengan kunci</button>
     </div>

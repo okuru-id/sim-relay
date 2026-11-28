@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# The Rust core calls these by name over JNI (Core.notifySms, requestLocation, locateMe, ...);
+# R8 would otherwise rename/strip them and those calls fail silently in release builds.
+-keep class app.simrelay.** { *; }
+# ML Kit (QR scanner) creates its registrars by reflection; R8 stripped their constructors
+# and the release app crashed when the camera opened.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_** { *; }

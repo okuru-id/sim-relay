@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds (app.simrelay.debug) get an orange icon so they're easy to tell apart from release. -->
+<resources>
+  <color name="ic_launcher_background">#9A3412</color>
+</resources>
