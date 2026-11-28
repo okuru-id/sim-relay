@@ -1,9 +1,18 @@
 <script setup>
 import { computed } from "vue";
-import { IconUrgent, IconChevronRight, IconBattery3, IconAntennaBars5, IconMapPin, IconLink, IconShieldCheck } from "@tabler/icons-vue";
-import { state, go, hhmm, toast } from "../store.js";
+import { IconUrgent, IconChevronRight, IconBattery3, IconAntennaBars5, IconMapPin, IconLink, IconShieldCheck, IconQrcode } from "@tabler/icons-vue";
+import { state, go, hhmm, toast, members, ask, invoke } from "../store.js";
 
 const s = computed(() => state.status);
+
+async function sos() {
+  const where = state.shareLocation ? "beserta lokasi terakhir HP ini" : "tanpa lokasi (Berbagi Lokasi belum aktif)";
+  if (!(await ask("Kirim SOS?", `Semua anggota keluarga langsung menerima sinyal darurat ${where}.`, "Kirim SOS"))) return;
+  try {
+    const n = await invoke("send_sos");
+    toast(s.value.connected ? `SOS dikirim ke ${n} perangkat` : `SOS diantrekan untuk ${n} perangkat, terkirim saat tersambung`);
+  } catch (e) { toast(String(e)); }
+}
 const batt = computed(() => state.myBatt);
 const battCls = computed(() => (batt.value == null ? "muted" : batt.value <= 10 ? "bad" : batt.value <= 20 ? "warn" : ""));
 const relaySub = computed(() =>
@@ -19,7 +28,7 @@ const safeSub = computed(() =>
 <template>
   <section>
     <header><h1>Keamanan Keluarga</h1><p class="sub">Fitur keselamatan &amp; kondisi perangkat</p></header>
-    <button class="sos" @click="toast('SOS belum tersedia di versi ini')">
+    <button class="sos" @click="sos">
       <IconUrgent class="siren" />
       <span class="sos-txt"><b>SOS</b><span>Kirim sinyal darurat<br>ke keluarga sekarang</span></span>
       <IconChevronRight class="chev" />
@@ -40,7 +49,8 @@ const safeSub = computed(() =>
 
     <h2 class="sec">Pengaturan</h2>
     <div class="rows">
-      <button class="row-card" @click="go('connection')"><span class="ri"><IconLink /></span><span class="rt"><b>Pengaturan Koneksi</b><small>URL relay, Device ID, kunci perangkat</small></span><IconChevronRight class="chev" /></button>
+      <button class="row-card" @click="go('pairing')"><span class="ri"><IconQrcode /></span><span class="rt"><b>Perangkat Keluarga</b><small>{{ members.length ? `${members.length} perangkat lain di grup` : state.status.joined ? "Belum ada perangkat lain · undang lewat QR" : "Belum bergabung · pindai QR" }}</small></span><IconChevronRight class="chev" /></button>
+      <button class="row-card" @click="go('connection')"><span class="ri"><IconLink /></span><span class="rt"><b>Pengaturan Koneksi</b><small>URL relay, nama, SIM yang diteruskan</small></span><IconChevronRight class="chev" /></button>
     </div>
   </section>
 </template>

@@ -14,7 +14,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Visible foreground service that keeps the app process (and the Rust WebSocket loop) alive.
+ * Visible foreground service that keeps the app process alive and runs the Rust relay core.
  * PRD §9: type specialUse, permanent "SIMRelay aktif" notification, no hidden monitoring.
  */
 class RelayService : Service() {
@@ -29,7 +29,7 @@ class RelayService : Service() {
       android.app.PendingIntent.getActivity(this, 0, it, android.app.PendingIntent.FLAG_IMMUTABLE)
     }
     val n: Notification = NotificationCompat.Builder(this, CHANNEL)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_stat_simrelay)
       .setContentTitle("SIMRelay aktif")
       .setContentText("Terhubung ke perangkat pasangan")
       .setOngoing(true)
@@ -37,6 +37,7 @@ class RelayService : Service() {
       .build()
     val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
     ServiceCompat.startForeground(this, 1, n, type)
+    Core.start(this) // runs the relay even when the UI never opened (boot, sticky restart)
     return START_STICKY
   }
 

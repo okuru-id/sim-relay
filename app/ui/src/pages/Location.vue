@@ -1,45 +1,111 @@
 <script setup>
-import { IconCurrentLocation, IconStack2, IconMapPin, IconDeviceMobile, IconChevronRight } from "@tabler/icons-vue";
-import { peerLabel } from "../store.js";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
+import "maplibre-gl/dist/maplibre-gl.css";
+import "@maplibre/maplibre-gl-leaflet";
+import { IconFocusCentered, IconRefresh, IconMapPin, IconDeviceMobile, IconChevronRight } from "@tabler/icons-vue";
+import { state, members, memberName, ago, invoke, toast, isDark } from "../store.js";
+
+// Everyone shown on the map: the other members, then this phone (desktop has no GPS, so it only views).
+const desktop = document.documentElement.classList.contains("desktop");
+const people = computed(() => [
+  ...members.value.map((m) => ({ id: m.device_id, name: memberName(m) })),
+  ...(desktop ? [] : [{ id: state.myId, name: `${state.myName || "HP ini"} (saya)`, me: true }]),
+]);
+const sel = ref(0);
+const cur = computed(() => people.value[sel.value] || people.value[0]);
+const locOf = (id) => state.locations[id];
+const hasFix = (l) => l && typeof l.lat === "number";
+const curLoc = computed(() => locOf(cur.value?.id));
+const sharing = (p) => (p.me ? state.shareLocation : !!locOf(p.id) && !locOf(p.id).off);
+const subText = computed(() => {
+  const l = curLoc.value;
+  if (cur.value?.me && !state.shareLocation) return "Berbagi lokasi HP ini mati";
+  if (!l) return "Belum ada lokasi";
+  if (l.off) return `Berbagi lokasi dimatikan · ${ago(l.at)}`;
+  return `Diperbarui ${ago(l.at)}`;
+});
+const anyFix = computed(() => people.value.some((p) => hasFix(locOf(p.id))));
+
+const mapEl = ref(null);
+let map, layer, tiles;
+// OpenFreeMap vector styles (OSM data, no key): "bright" for light mode.
+const styleUrl = () => `https://tiles.openfreemap.org/styles/${isDark.value ? "dark" : "bright"}`;
+const PIN = '<svg viewBox="0 0 28 40" aria-hidden="true"><path d="M14 0C6.3 0 0 6.3 0 14c0 10.5 14 26 14 26s14-15.5 14-26C28 6.3 21.7 0 14 0z"/></svg>';
+const pinIcon = (p, on) => p.me
+  ? L.divIcon({ className: "", html: '<span class="loc-me"></span>', iconSize: [22, 22], iconAnchor: [11, 11] })
+  : L.divIcon({ className: "", html: `<span class="loc-pin${on ? " on" : ""}">${PIN}<b>${p.name.slice(0, 1).toUpperCase()}</b></span>`, iconSize: [28, 40], iconAnchor: [14, 40] });
+function draw(fit) {
+  if (!map) return;
+  layer.clearLayers();
+  const pts = [];
+  people.value.forEach((p, i) => {
+    const l = locOf(p.id);
+    if (!hasFix(l)) return;
+    const at = [l.lat, l.lon];
+    pts.push(at);
+    if (l.acc) L.circle(at, { radius: l.acc, className: "loc-acc-ring", interactive: false }).addTo(layer);
+    L.marker(at, { icon: pinIcon(p, i === sel.value), zIndexOffset: i === sel.value ? 1000 : 0 })
+      .on("click", () => (sel.value = i))
+      .addTo(layer);
+  });
+  if (fit && pts.length) map.fitBounds(pts, { padding: [60, 60], maxZoom: 16 });
+}
+function focusCur() {
+  const l = curLoc.value;
+  if (map && hasFix(l)) map.flyTo([l.lat, l.lon], Math.max(map.getZoom(), 15));
+}
+async function askFresh() {
+  try { await invoke("request_locations"); toast("Meminta lokasi terbaru…"); } catch (e) { toast(String(e)); }
+}
+async function toggleShare() {
+  const on = !state.shareLocation;
+  try {
+    await invoke("set_share_location", { on });
+    state.shareLocation = on;
+    toast(on ? "Berbagi lokasi aktif. Izinkan akses lokasi \"Selalu\" agar tetap terkirim saat aplikasi ditutup." : "Berbagi lokasi dimatikan");
+  } catch (e) { toast(String(e)); }
+}
+
+onMounted(async () => {
+  await nextTick();
+  map = L.map(mapEl.value, { zoomControl: false, attributionControl: true }).setView([-2.5, 118], 4); // Indonesia
+  tiles = L.maplibreGL({ style: styleUrl(), attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> © OpenStreetMap' }).addTo(map);
+  layer = L.layerGroup().addTo(map);
+  draw(true);
+});
+onUnmounted(() => map?.remove());
+watch(() => state.locations, () => draw(false), { deep: true });
+watch(isDark, () => tiles?.getMaplibreMap().setStyle(styleUrl()));
+watch(sel, () => { draw(false); focusCur(); });
 </script>
 
 <template>
   <section>
     <header><h1>Lokasi Keluarga</h1><p class="sub">Pantau posisi &amp; keamanan keluarga</p></header>
     <div class="map">
-      <svg class="map-art" viewBox="0 0 400 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <rect class="m-ground" width="400" height="600"/>
-        <g class="m-block">
-          <rect x="150" y="20" width="60" height="50" rx="6"/><rect x="225" y="30" width="70" height="45" rx="6"/><rect x="310" y="15" width="80" height="60" rx="6"/>
-          <rect x="230" y="110" width="55" height="60" rx="6"/><rect x="300" y="160" width="90" height="55" rx="6"/>
-          <rect x="150" y="300" width="70" height="55" rx="6"/><rect x="240" y="330" width="60" height="50" rx="6"/><rect x="315" y="300" width="75" height="70" rx="6"/>
-          <rect x="20" y="380" width="80" height="60" rx="6"/><rect x="200" y="420" width="70" height="60" rx="6"/><rect x="290" y="400" width="100" height="70" rx="6"/>
-          <rect x="20" y="480" width="90" height="70" rx="6"/><rect x="140" y="510" width="80" height="70" rx="6"/><rect x="250" y="500" width="70" height="80" rx="6"/><rect x="335" y="490" width="60" height="90" rx="6"/>
-        </g>
-        <path class="m-park" d="M10 90c30-20 90-15 110 10s15 90-10 120-80 25-100 0S-10 110 10 90z"/>
-        <path class="m-lake" d="M25 150c10-14 40-16 55-4s10 34-8 40-44 4-50-10 0-18 3-26z"/>
-        <g class="m-tree"><circle cx="40" cy="110" r="7"/><circle cx="95" cy="125" r="6"/><circle cx="100" cy="200" r="7"/><circle cx="60" cy="215" r="6"/><circle cx="355" cy="260" r="8"/><circle cx="175" cy="460" r="7"/></g>
-        <g class="m-road">
-          <path d="M-20 260C80 250 160 240 260 200S380 120 420 110"/>
-          <path d="M200 -20C210 80 250 140 260 200S230 330 200 400 120 560 110 620"/>
-          <path d="M-20 470C80 460 150 400 200 400S330 430 420 380"/>
-          <path d="M130 -20C135 100 140 220 140 300"/>
-        </g>
-        <circle class="m-round" cx="260" cy="200" r="22"/>
-        <circle class="m-round-in" cx="260" cy="200" r="10"/>
-      </svg>
+      <div ref="mapEl" class="map-leaflet"></div>
       <div class="map-tools">
-        <button class="icon-btn solid" aria-label="Posisi saya"><IconCurrentLocation /></button>
-        <button class="icon-btn solid" aria-label="Lapisan peta"><IconStack2 /></button>
+        <button class="icon-btn solid" aria-label="Tampilkan semua" @click="draw(true)"><IconFocusCentered /></button>
+        <button class="icon-btn solid" aria-label="Minta lokasi terbaru" @click="askFresh"><IconRefresh /></button>
       </div>
-      <div class="map-empty"><IconMapPin /><p>Belum ada check-in lokasi.<br>Pasangan perlu mengaktifkan <b>Berbagi Lokasi</b> di HP-nya.</p></div>
-      <div class="loc-card">
+      <div v-if="!anyFix" class="map-empty"><IconMapPin /><p>Belum ada lokasi.<br>Anggota perlu mengaktifkan <b>Berbagi Lokasi</b> di HP-nya.</p></div>
+      <div v-if="cur" class="loc-card">
+        <div v-if="people.length > 1" class="loc-tabs" role="tablist">
+          <button v-for="(p, i) in people" :key="p.id" class="chip" :class="{ active: i === sel }" role="tab" :aria-selected="i === sel" @click="sel = i">{{ p.name }}</button>
+        </div>
         <div class="loc-top">
           <span class="peer-phone sm"><IconDeviceMobile /></span>
-          <div><b>{{ peerLabel }}</b><small>Belum ada check-in</small></div>
-          <span class="pill muted loc-share"><i></i>Berbagi Lokasi<br>Nonaktif</span>
+          <div><b>{{ cur.name }}</b><small>{{ subText }}</small></div>
+          <span class="pill loc-share" :class="{ muted: !sharing(cur) }"><i></i>{{ sharing(cur) ? "Lokasi aktif" : "Lokasi mati" }}</span>
         </div>
-        <div class="loc-acc"><IconMapPin /><span>Akurasi –</span><IconChevronRight class="chev" /></div>
+        <button class="loc-acc" :disabled="!hasFix(curLoc)" @click="focusCur">
+          <IconMapPin /><span>{{ hasFix(curLoc) ? `Akurasi ±${Math.round(curLoc.acc || 0)} m` : "Akurasi –" }}</span><IconChevronRight class="chev" />
+        </button>
+        <button v-if="cur.me" class="btn loc-btn" :class="{ ghost: state.shareLocation }" @click="toggleShare">
+          {{ state.shareLocation ? "Matikan berbagi lokasi" : "Bagikan lokasi HP ini" }}
+        </button>
       </div>
     </div>
   </section>

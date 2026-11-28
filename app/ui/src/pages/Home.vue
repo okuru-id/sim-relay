@@ -1,18 +1,38 @@
 <script setup>
-import { computed } from "vue";
-import { IconMoon, IconSun, IconBell, IconChevronRight, IconBattery3, IconAntennaBars5, IconRefresh, IconUsers, IconCircleCheck, IconMessage } from "@tabler/icons-vue";
-import { state, go, ago, peerLabel, hasUnread, isDark, toggleTheme } from "../store.js";
+import { computed, ref, watch } from "vue";
+import { IconMoon, IconSun, IconBell, IconChevronRight, IconBattery3, IconAntennaBars5, IconRefresh, IconUsers, IconCircleCheck, IconMessage, IconPlus } from "@tabler/icons-vue";
+import { state, go, ago, members, memberName, hasUnread, isDark, toggleTheme } from "../store.js";
 import MsgItem from "../components/MsgItem.vue";
 import Empty from "../components/Empty.vue";
 
 const s = computed(() => state.status);
-const presence = computed(() =>
-  s.value.peer_online === true ? { cls: "on", text: "Online" }
-  : s.value.peer_online === false ? { cls: "off", text: `Offline · ${ago(s.value.peer_since)}` }
-  : { cls: "", text: "Belum diketahui" });
+const presence = (m) =>
+  !s.value.connected ? { cls: "", text: "Belum diketahui" }
+  : m.online ? { cls: "on", text: "Online" }
+  : { cls: "off", text: `Offline · ${ago(m.seen_at)}` };
+// Stacked slider: the active card sits on top, the next ones peek out behind it.
+const active = ref(0);
+watch(() => members.value.length, (n) => { if (active.value >= n) active.value = Math.max(0, n - 1); });
+const slide = (d) => (active.value = Math.min(members.value.length - 1, Math.max(0, active.value + d)));
+let x0 = null, swiped = false;
+const down = (e) => { x0 = e.clientX; swiped = false; };
+const up = (e) => {
+  if (x0 === null) return;
+  const dx = e.clientX - x0; x0 = null;
+  if (Math.abs(dx) > 40) { swiped = true; slide(dx < 0 ? 1 : -1); }
+};
+const open = () => { if (!swiped) go("pairing"); };
+const depth = (i) => {
+  const d = i - active.value;
+  return { "--d": Math.max(d, 0), opacity: d < 0 ? 0 : d > 2 ? 0 : 1 - d * 0.3, zIndex: 10 - Math.abs(d),
+    transform: d < 0 ? "translateX(-110%) rotate(-4deg)" : `translateX(${Math.min(d, 2) * 12}px) scale(${1 - Math.min(d, 2) * 0.06})`,
+    pointerEvents: d === 0 ? "auto" : "none" };
+};
+const onlineCount = computed(() => members.value.filter((m) => m.online).length);
 const heroSub = computed(() =>
-  s.value.connected ? (s.value.peer_online ? "Keluarga terhubung" : "Menunggu pasangan online")
-  : s.value.last_error ? "Relay terputus" : "Menghubungkan…");
+  !s.value.joined ? "Belum bergabung ke grup" : !s.value.connected ? (s.value.last_error ? "Relay terputus" : "Menghubungkan…")
+  : !members.value.length ? "Belum ada perangkat lain"
+  : onlineCount.value ? "Keluarga terhubung" : "Menunggu perangkat lain online");
 const today = computed(() => {
   const d = new Date(state.now).toDateString();
   return state.messages.filter((m) => new Date(m.at).toDateString() === d).length;
@@ -52,7 +72,8 @@ const today = computed(() => {
       </div>
     </div>
 
-    <button class="peer-card" @click="go('profile')">
+    <div v-if="members.length" class="peer-stack" :class="{ multi: members.length > 1 }" @pointerdown="down" @pointerup="up" @pointercancel="x0 = null">
+    <button v-for="(m, i) in members" :key="m.device_id" class="peer-card" :style="depth(i)" :tabindex="i === active ? 0 : -1" :aria-hidden="i !== active" @click="open">
       <svg class="peer-hills" viewBox="0 0 240 160" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
         <path d="M0 160C40 120 70 70 120 64s80 30 120 10v86z" fill="#ffffff" fill-opacity=".05"/>
         <path d="M30 160c30-30 60-62 100-62 36 0 56 26 110 14v48z" fill="#3fb6a8" fill-opacity=".16"/>
@@ -66,15 +87,26 @@ const today = computed(() => {
           <rect x="22" y="68" width="12" height="3" rx="1.5" fill="#12393b" opacity=".4"/>
         </svg>
         <span class="peer-id">
-          <b>{{ peerLabel }}</b>
-          <span class="presence" :class="presence.cls"><i></i><span>{{ presence.text }}</span></span>
+          <b>{{ memberName(m) }}</b>
+          <span class="presence" :class="presence(m).cls"><i></i><span>{{ presence(m).text }}</span></span>
         </span>
         <IconChevronRight class="chev" />
       </span>
       <span class="peer-stats">
         <span><IconBattery3 class="batt" /><b>–</b></span>
         <span><IconAntennaBars5 /><b>–</b></span>
-        <span><IconRefresh /><small>Sinkron<br>{{ s.connected ? "aktif" : ago(s.last_connected) }}</small></span>
+        <span><IconRefresh /><small>Sinkron<br>{{ s.connected && m.online ? "aktif" : ago(m.seen_at) }}</small></span>
+      </span>
+    </button>
+    </div>
+    <div v-if="members.length > 1" class="peer-dots">
+      <button v-for="(m, i) in members" :key="m.device_id" :class="{ on: i === active }" :aria-label="`Tampilkan ${memberName(m)}`" @click="active = i"></button>
+    </div>
+    <button v-if="!members.length" class="peer-card add-card" @click="go('pairing')">
+      <span class="peer-top">
+        <span class="peer-phone"><IconPlus /></span>
+        <span class="peer-id"><b>Tambah perangkat</b><span class="presence">Undang HP keluarga lewat QR</span></span>
+        <IconChevronRight class="chev" />
       </span>
     </button>
 
@@ -84,8 +116,8 @@ const today = computed(() => {
 
     <h2 class="sec">Status Keluarga</h2>
     <div class="stats card">
-      <div><IconUsers /><b>2</b><span>Anggota</span></div>
-      <div><IconCircleCheck class="ok" /><b>{{ (s.connected ? 1 : 0) + (s.peer_online ? 1 : 0) }}</b><span>Online</span></div>
+      <div><IconUsers /><b>{{ members.length + 1 }}</b><span>Anggota</span></div>
+      <div><IconCircleCheck class="ok" /><b>{{ (s.connected ? 1 : 0) + onlineCount }}</b><span>Online</span></div>
       <div><IconMessage /><b>{{ today }}</b><span>SMS hari ini</span></div>
     </div>
   </section>

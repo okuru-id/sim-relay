@@ -175,7 +175,11 @@ export class Pair extends DurableObject<Env> {
       await this.ctx.storage.put(INVITE + (await sha(code)), expires_at);
       send(ws, { type: "invite", code, expires_at });
     } else if (msg.type === "remove" && msg.device_id && DEVICE_RE.test(msg.device_id)) {
-      // Any member may remove any member (incl. itself = leave); its token stops working.
+      // Any member may remove any member (incl. itself = leave), except the main device:
+      // only it can remove itself. Its token stops working.
+      if (msg.device_id !== from && msg.device_id === (await this.mainId())) {
+        return send(ws, { type: "error", message: "Perangkat utama tidak bisa dikeluarkan" });
+      }
       await this.ctx.storage.delete(MEMBER + msg.device_id);
       for (const s of this.ctx.getWebSockets(msg.device_id)) s.close(4001, "removed");
       await this.broadcastMembers();
@@ -197,8 +201,8 @@ export class Pair extends DurableObject<Env> {
 
   /** Sends every connected device the other members with their online state. */
   private async broadcastMembers(closing?: WebSocket) {
-    const all = await this.ctx.storage.list<Member>({ prefix: MEMBER });
-    const list = [...all].map(([k, m]) => ({ id: k.slice(MEMBER.length), m }));
+    const list = await this.members();
+    const main = list[0]?.id;
     for (const s of this.ctx.getWebSockets()) {
       if (s === closing || s.readyState !== WebSocket.OPEN) continue;
       const me = this.ctx.getTags(s)[0];
@@ -210,9 +214,20 @@ export class Pair extends DurableObject<Env> {
           public_key: m.public_key,
           online: this.open(id).some((x) => x !== closing),
           seen_at: m.seen_at,
+          main: id === main,
         }));
-      send(s, { type: "members", devices, at: Date.now() });
+      send(s, { type: "members", devices, you_main: me === main, at: Date.now() });
     }
+  }
+
+  /** Members, oldest first. The oldest is the main device (the group's first phone). */
+  private async members(): Promise<{ id: string; m: Member }[]> {
+    const all = await this.ctx.storage.list<Member>({ prefix: MEMBER });
+    return [...all].map(([k, m]) => ({ id: k.slice(MEMBER.length), m })).sort((a, b) => a.m.joined_at - b.m.joined_at);
+  }
+
+  private async mainId(): Promise<string | undefined> {
+    return (await this.members())[0]?.id;
   }
 
   private open(id: string): WebSocket[] {

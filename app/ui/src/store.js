@@ -13,16 +13,23 @@ export const state = reactive({
   page: "home",
   status: {},
   messages: [], // { id, sender, body, sim, kind: "otp"|"info", at, unread }
-  myName: pref.get("myName"),
-  peerName: pref.get("peerName"),
+  myName: "",
+  scanning: false,
   myBatt: null,
   online: navigator.onLine,
   netType: navigator.connection?.effectiveType || "",
   toast: "",
+  locations: {}, // device_id -> { lat, lon, acc, at } | { off, at }
+  shareLocation: false,
+  myId: "",
+  openMsg: null, // SMS shown in the detail sheet
+  dialog: null, // in-app confirm sheet: { title, text, ok, done }
   now: Date.now(), // ticks so "x menit lalu" stays fresh
 });
 
-export const peerLabel = computed(() => state.peerName || "HP Pasangan");
+// Other devices of the family group: [{ device_id, name, public_key, online, seen_at }].
+export const members = computed(() => state.status.members || []);
+export const memberName = (m) => m.name || m.device_id;
 export const hasUnread = computed(() => state.messages.some((m) => m.unread));
 
 /* ---------- helpers ---------- */
@@ -39,6 +46,13 @@ const isOtp = (s) => /\b(otp|kode|code|verifikasi|verification)\b/i.test(s) || /
 export const maskOtp = (s) => s.replace(/\b\d{4,8}\b/g, "******"); // PRD: OTP masked by default
 
 let toastTimer;
+// In-app replacement for window.confirm(); resolves true/false.
+export function ask(title, text, ok) {
+  return new Promise((resolve) => {
+    state.dialog = { title, text, ok, done: (v) => { state.dialog = null; resolve(v); } };
+  });
+}
+
 export function toast(msg) {
   state.toast = msg;
   clearTimeout(toastTimer);
@@ -54,6 +68,7 @@ export function go(page) {
   }
   state.page = page;
   window.scrollTo(0, 0);
+  document.body.scrollTo(0, 0); // desktop frame: the body is the scroller
 }
 
 /* ---------- theme: follows the system until the user picks one ---------- */
@@ -68,14 +83,49 @@ export function toggleTheme() {
 }
 if (theme.chosen) document.documentElement.dataset.theme = theme.chosen;
 
+/* ---------- QR: camera scan + joining the group ---------- */
+// Camera renders behind the (transparent) WebView; App.vue draws the viewfinder + cancel button.
+export async function scanQr() {
+  const perm = await invoke("plugin:barcode-scanner|request_permissions");
+  if (perm?.camera && perm.camera !== "granted") throw "Izin kamera ditolak";
+  state.scanning = true;
+  document.documentElement.classList.add("scanning");
+  try {
+    const r = await invoke("plugin:barcode-scanner|scan", { windowed: true, formats: ["QR_CODE"] });
+    return r.content;
+  } finally {
+    state.scanning = false;
+    document.documentElement.classList.remove("scanning");
+  }
+}
+export const cancelScan = () => invoke("plugin:barcode-scanner|cancel").catch(() => {});
+
+/** Applies scanned/pasted QR text (status-page key or a member's invite) and joins. */
+export async function applyQr(text) {
+  await invoke("apply_qr", { text });
+  toast("Bergabung ke grup…");
+}
+
 /* ---------- inbox (SQLite on the Rust side: persisted, deduped, acked there) ---------- */
-const toMsg = (i) => ({ id: i.event_id, sender: i.sender, body: i.body, sim: i.sim_label, kind: isOtp(i.body) ? "otp" : "info", at: i.at, unread: !i.read });
+const toMsg = (i) => ({ id: i.event_id, sender: i.sender, body: i.body, sim: i.sim_label, kind: i.sim_label === "SOS" ? "sos" : isOtp(i.body) ? "otp" : "info", at: i.at, unread: !i.read });
+// Pull-to-refresh: reload status + inbox; if joined but offline, retry the connection (max ~5s).
+export async function refresh() {
+  const [st] = await Promise.all([invoke("get_status"), loadInbox()]);
+  if (st.joined && !st.connected) {
+    await Promise.race([invoke("test_connection").catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+  }
+  state.status = await invoke("get_status");
+  state.now = Date.now();
+}
+
 export async function loadInbox() {
   try { state.messages = (await invoke("list_inbox")).map(toMsg); } catch {}
 }
 function onInboxNew(i) {
   if (state.messages.some((m) => m.id === i.event_id)) return;
-  state.messages = [toMsg(i), ...state.messages].sort((a, b) => b.at - a.at);
+  const m = toMsg(i);
+  state.messages = [m, ...state.messages].sort((a, b) => b.at - a.at);
+  if (m.kind === "sos") state.openMsg = m; // an emergency opens itself
 }
 
 /* ---------- boot ---------- */
@@ -92,9 +142,19 @@ export function boot() {
   invoke("get_status").then((s) => (state.status = s));
   T.event.listen("relay-status", (e) => (state.status = e.payload));
   T.event.listen("relay-message", (e) => {
-    if (e.payload.type === "event" && e.payload.event_type === "test") toast("Event tes diterima dari pasangan");
+    const m = e.payload;
+    if (m.type === "event" && m.event_type === "test") toast("Event tes diterima");
+    if (m.type === "welcome") toast("Berhasil bergabung ke grup");
+    if (m.type === "error" && m.message) toast(m.message);
   });
   T.event.listen("inbox-new", (e) => onInboxNew(e.payload));
+  T.event.listen("location", (e) => (state.locations = { ...state.locations, [e.payload.device_id]: e.payload.loc }));
+  invoke("get_locations").then((l) => (state.locations = l)).catch(() => {});
   loadInbox();
-  invoke("get_settings").then((s) => { if (!s.relay_url) go("connection"); }).catch(() => {}); // onboarding: relay first
+  invoke("get_settings").then((s) => {
+    state.myName = s.name;
+    state.myId = s.device_id;
+    state.shareLocation = !!s.share_location;
+    if (!s.relay_url) go("connection"); // onboarding: relay first
+  }).catch(() => {});
 }

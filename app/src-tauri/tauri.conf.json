@@ -14,14 +14,18 @@
       {
         "title": "SIMRelay",
         "width": 400,
-        "height": 780,
+        "height": 820,
         "minWidth": 400,
         "maxWidth": 400,
-        "resizable": false
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "backgroundColor": "#00000000",
+        "shadow": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tiles.openfreemap.org; connect-src ipc: http://ipc.localhost https://tiles.openfreemap.org; worker-src blob:"
     },
     "withGlobalTauri": true
   },

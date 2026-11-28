@@ -31,16 +31,35 @@ berganti tiap 10 detik via `GET /v1/key?sid=…`), lengkap dengan teks kunci dan
 tombol salin.
 Halaman ini memanggil `GET /v1/health` (JSON `{ ok, ts }`) tiap 10 detik. Tidak ada data perangkat yang ditampilkan.
 
-## Handshake
+## Handshake (grup keluarga, banyak perangkat)
 
-Headers: `x-device-id` (pengenal perangkat, untuk tagging socket di DO) dan
-`x-key` (kunci bergilir hex-32 dari QR sesi halaman aktif; jendela berjalan + 1
-sebelumnya diterima, dibandingkan timing-safe).
-Auth ECDSA versi lama (`x-timestamp` + `x-signature`) sudah dihapus — APK lama
-akan dapat 401 sampai diupdate.
+Satu deployment = satu grup. Header:
+- `x-device-id` — pengenal perangkat (`[A-Za-z0-9_-]{1,64}`), dipakai sebagai tag socket.
+- `x-token` — token perangkat dari `welcome` sebelumnya; dipakai untuk semua reconnect.
+- `x-key` — kunci **gabung**: kunci bergilir dari QR halaman `/` (jendela berjalan + 1 sebelumnya),
+  atau kode undangan sekali pakai dari perangkat anggota (berlaku 10 menit).
+  Gabung sukses → server mengirim `{"type":"welcome","token"}` lebih dulu.
+- `x-device-name` (URI-encoded), `x-public-key` — opsional, ditampilkan ke anggota lain.
 
-Messages: client sends `event` / `ack` (JSON, ≤64 KB) and text `ping` (auto `pong`).
-Server sends `presence {online, at}` and `peer_offline {event_id}`.
+DO menyimpan seed kunci, daftar anggota (`member:<id>` → nama, public key, **hash** token,
+`seen_at`) dan undangan aktif (`invite:<sha256(code)>` → kedaluwarsa). Isi pesan tidak pernah disimpan.
+
+## Pesan
+
+Klien → server (JSON ≤ 64 KB, plus teks `ping` → `pong` otomatis):
+- `event` — `to` opsional: satu perangkat; tanpa `to` = semua anggota lain yang online.
+- `ack` — wajib `to` (= `from` event yang di-ack).
+- `invite` — minta kode undangan → balasan `{"type":"invite","code","expires_at"}`.
+- `remove {device_id}` — keluarkan anggota (id sendiri = keluar); socket-nya ditutup kode `4001`.
+  **Perangkat utama** (anggota dengan `joined_at` paling awal) hanya bisa keluar sendiri; anggota lain
+  yang mencoba mengeluarkannya mendapat `{"type":"error","message"}`. Jika perangkat utama keluar,
+  anggota tertua berikutnya otomatis menjadi utama.
+
+Server → klien:
+- `event` / `ack` yang diteruskan apa adanya + `from` (diisi server).
+- `members {devices:[{device_id,name,public_key,online,seen_at,main}], you_main, at}` — dikirim ke semua socket
+  setiap ada yang connect, disconnect, bergabung, atau dikeluarkan (tidak termasuk penerimanya sendiri).
+- `peer_offline {event_id, to}` — event tidak punya penerima online (pengirim tetap menyimpannya di outbox).
 
 ## Deploy ke VM sendiri (Docker)
 

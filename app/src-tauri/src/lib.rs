@@ -1,12 +1,14 @@
+#[cfg(target_os = "android")]
+mod android;
 mod db;
 mod relay;
 
 use db::InboxItem;
-use relay::{Relay, Settings, Status};
+use relay::{Relay, Status};
 use serde::Serialize;
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
-use tauri::{AppHandle, Manager, State};
+use tauri::{Manager, State};
 
 type R<'a> = State<'a, Arc<Relay>>;
 
@@ -14,19 +16,43 @@ type R<'a> = State<'a, Arc<Relay>>;
 struct SettingsView {
     relay_url: String,
     device_id: String,
+    name: String,
     public_key: String,
+    share_location: bool,
 }
 
 #[tauri::command]
 fn get_settings(relay: R) -> SettingsView {
     let s = relay.settings.lock().unwrap().clone();
-    SettingsView { relay_url: s.relay_url, device_id: s.device_id, public_key: relay.public_key() }
+    SettingsView { relay_url: s.relay_url, device_id: s.device_id, name: s.name, public_key: relay.public_key(), share_location: s.share_location }
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, relay: R, relay_url: String, device_id: String) -> Result<(), String> {
-    relay.save(Settings { relay_url, device_id })?;
-    relay.restart(app);
+fn set_share_location(relay: R, on: bool) -> Result<(), String> {
+    relay.set_share_location(on)
+}
+
+/// Sends SOS to every member; returns how many devices it was queued for.
+#[tauri::command]
+fn send_sos(relay: R) -> Result<usize, String> {
+    relay.send_sos()
+}
+
+#[tauri::command]
+fn request_locations(relay: R) -> Result<(), String> {
+    relay.request_locations()
+}
+
+/// Last known location per member (`{lat, lon, acc, at}` or `{off, at}`), own one included.
+#[tauri::command]
+fn get_locations(relay: R) -> Value {
+    Value::Object(relay.locations.lock().unwrap().clone())
+}
+
+#[tauri::command]
+fn save_settings(relay: R, relay_url: String, device_id: String, name: String) -> Result<(), String> {
+    relay.save(&relay_url, &device_id, &name)?;
+    relay.restart();
     Ok(())
 }
 
@@ -37,9 +63,9 @@ fn get_status(relay: R) -> Status {
 
 /// Reconnects with the saved settings and reports the handshake result.
 #[tauri::command]
-async fn test_connection(app: AppHandle, relay: R<'_>) -> Result<String, String> {
+async fn test_connection(relay: R<'_>) -> Result<String, String> {
     relay::validate_url(&relay.settings.lock().unwrap().relay_url)?;
-    relay.restart(app);
+    relay.restart();
     for _ in 0..80 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let s = relay.status.lock().unwrap().clone();
@@ -94,23 +120,41 @@ fn set_target_sim(relay: R, sub_id: Option<i64>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn clear_local_data(app: AppHandle, relay: R) {
+fn clear_local_data(relay: R) {
     relay.db.clear_all();
-    relay.restart(app);
+    relay.restart();
+}
+
+/// QR text that lets a new device join the group (one-time code, 10 min).
+#[tauri::command]
+async fn invite(relay: R<'_>) -> Result<String, String> {
+    relay.invite().await
+}
+
+/// Scanned QR text: the status-page join key, or a member's invite QR.
+#[tauri::command]
+fn apply_qr(relay: R, text: String) -> Result<&'static str, String> {
+    relay.apply_qr(&text)
+}
+
+/// Removes a device from the group; this device's own id = leave.
+#[tauri::command]
+fn remove_member(relay: R, device_id: String) -> Result<(), String> {
+    relay.remove_member(&device_id)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
+    let builder = tauri::Builder::default();
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
             }
-            let relay = Relay::load(app.path().app_data_dir()?);
-            relay.restart(app.handle().clone());
-            relay.start_spool(app.handle().clone());
+            let relay = relay::core(app.path().app_data_dir()?);
+            relay.attach(app.handle().clone());
             app.manage(relay);
             Ok(())
         })
@@ -118,13 +162,20 @@ pub fn run() {
             get_settings,
             save_settings,
             get_status,
+            set_share_location,
+            request_locations,
+            send_sos,
+            get_locations,
             test_connection,
             send_test,
             list_inbox,
             mark_inbox_read,
             list_sims,
             set_target_sim,
-            clear_local_data
+            clear_local_data,
+            invite,
+            apply_qr,
+            remove_member
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

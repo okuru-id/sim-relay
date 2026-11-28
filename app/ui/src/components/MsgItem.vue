@@ -1,11 +1,12 @@
 <script setup>
 import { computed } from "vue";
-import { IconBuildingBank, IconAntenna, IconBolt, IconMessage } from "@tabler/icons-vue";
-import { hhmm, maskOtp } from "../store.js";
+import { IconBuildingBank, IconAntenna, IconBolt, IconMessage, IconUrgent } from "@tabler/icons-vue";
+import { state, hhmm, maskOtp } from "../store.js";
 
 const props = defineProps({ m: Object, compact: Boolean });
 const body = computed(() => (props.m.kind === "otp" ? maskOtp(props.m.body) : props.m.body));
 const look = computed(() => {
+  if (props.m.kind === "sos") return { icon: IconUrgent, tone: "sos" };
   const s = props.m.sender.toLowerCase();
   if (/bank|bca|bri|bni|mandiri|cimb|danamon|permata|btn|jenius|seabank|ovo|gopay|dana/.test(s)) return { icon: IconBuildingBank };
   if (/telkomsel|indosat|im3|xl|axis|tri|3care|smartfren|by\.u/.test(s)) return { icon: IconAntenna };
@@ -15,7 +16,7 @@ const look = computed(() => {
 </script>
 
 <template>
-  <div class="msg">
+  <div class="msg" role="button" tabindex="0" @click="state.openMsg = m" @keydown.enter="state.openMsg = m">
     <span class="av" :class="look.tone"><component :is="look.icon" /></span>
     <span class="mt">
       <span class="mh"><b>{{ m.sender }}</b><time>{{ hhmm(m.at) }}</time></span>

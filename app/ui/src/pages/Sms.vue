@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed } from "vue";
-import { IconDotsVertical, IconSearch } from "@tabler/icons-vue";
-import { state, toast } from "../store.js";
+import { IconSearch } from "@tabler/icons-vue";
+import { state } from "../store.js";
 import MsgItem from "../components/MsgItem.vue";
 import Empty from "../components/Empty.vue";
 
@@ -18,7 +18,6 @@ const list = computed(() => {
   <section>
     <header class="title-row">
       <div><h1>Pesan SMS</h1><p class="sub">Kelola SMS keluarga dalam satu tempat</p></div>
-      <button class="icon-btn" aria-label="Opsi" @click="toast('Belum ada opsi')"><IconDotsVertical /></button>
     </header>
     <label class="search"><IconSearch /><input v-model="q" type="search" placeholder="Cari pengirim atau isi pesan…"></label>
     <div class="chips" role="tablist">

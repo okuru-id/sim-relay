@@ -35,8 +35,8 @@ android {
     }
     signingConfigs {
         create("release") {
-            val ksFile = rootProject.file(keystoreProps.getProperty("storeFile", ""))
-            if (ksFile.exists()) {
+            val ksFile = keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { rootProject.file(it) }
+            if (ksFile != null && ksFile.exists()) {
                 storeFile = ksFile
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
