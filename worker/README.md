@@ -8,11 +8,16 @@ npm run deploy                        # -> wss://simrelay.<account>.workers.dev/
 ```
 
 Tanpa setup secret: seed acak (hex-32) dibuat otomatis di DO storage saat pertama
-diakses. Kunci pasangan **bergilir** tiap 10 detik, diturunkan sebagai
-`SHA-256(seed:window)[0..16]` hex — QR-nya tampil di `GET /` dan halaman mengambil
-kunci baru dari `GET /v1/key` setiap jendela. Handshake menerima kunci jendela
-berjalan atau satu jendela sebelumnya (jeda scan→connect), jadi kunci hasil scan
-valid maksimal ±20 detik.
+diakses. Tiap buka halaman `GET /` membuat sesi sendiri (`sid` acak dari JS halaman);
+kunci pasangan **bergilir** tiap 10 detik dan diturunkan sebagai
+`SHA-256(seed:sid:window)[0..16]` hex. Karena `sid` berbeda per tab/browser,
+dua browser menampilkan QR yang berbeda. Halaman mengambil kunci baru dari
+`GET /v1/key?sid=…` setiap jendela.
+
+Handshake menerima kunci dari sesi halaman yang masih aktif (halaman meminta kunci
+dalam 30 detik terakhir), untuk jendela berjalan atau satu jendela sebelumnya
+(jeda scan→connect) — kunci hasil scan valid maksimal ±20 detik dan mati bersama
+sesi halamannya.
 
 Local dev: `npm run dev` (seed dibuat otomatis juga). Secret `DEVICE_KEYS` versi lama
 tidak dipakai lagi dan boleh dihapus (`wrangler secret delete DEVICE_KEYS`).
@@ -21,16 +26,16 @@ tidak dipakai lagi dan boleh dihapus (`wrangler secret delete DEVICE_KEYS`).
 
 `GET /` menyajikan halaman status sederhana (HTML inline, tanpa build step, ikut tema terang/gelap):
 indikator relay online, latensi, jam server, URL `wss://…/v1/ws` yang bisa disalin, dan ringkasan protokol.
-Ada juga kartu **Kunci pasangan**: QR berisi kunci bergilir (hex-32, berganti tiap 10
-detik, otomatis disegarkan halaman via `GET /v1/key`), lengkap dengan teks kunci dan
+Ada juga kartu **Kunci pasangan**: QR berisi kunci bergilir (hex-32, unik per tab,
+berganti tiap 10 detik via `GET /v1/key?sid=…`), lengkap dengan teks kunci dan
 tombol salin.
 Halaman ini memanggil `GET /v1/health` (JSON `{ ok, ts }`) tiap 10 detik. Tidak ada data perangkat yang ditampilkan.
 
 ## Handshake
 
 Headers: `x-device-id` (pengenal perangkat, untuk tagging socket di DO) dan
-`x-key` (kunci bergilir hex-32 dari QR; jendela berjalan + 1 sebelumnya diterima,
-dibandingkan timing-safe).
+`x-key` (kunci bergilir hex-32 dari QR sesi halaman aktif; jendela berjalan + 1
+sebelumnya diterima, dibandingkan timing-safe).
 Auth ECDSA versi lama (`x-timestamp` + `x-signature`) sudah dihapus — APK lama
 akan dapat 401 sampai diupdate.
 

@@ -10,11 +10,11 @@ export function keyQrSvg(key: string): string {
 
 /**
  * Halaman status sederhana untuk Worker relay: indikator hidup, QR kunci pasangan
- * (bergilir tiap 10 detik), dan info endpoint. HTML statis + fetch /v1/health & /v1/key.
+ * (unik per tab, bergilir tiap 10 detik), dan info endpoint. HTML statis + fetch
+ * /v1/health & /v1/key?sid=… oleh JS halaman.
  */
-export function renderStatusPage(origin: string, initialKey: string): string {
+export function renderStatusPage(origin: string): string {
   const wsUrl = origin.replace(/^http/, "ws") + "/v1/ws";
-  const qrSvg = keyQrSvg(initialKey);
   return `<!doctype html>
 <html lang="id">
 <head>
@@ -66,8 +66,9 @@ export function renderStatusPage(origin: string, initialKey: string): string {
   .metric small { display: block; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
   .metric b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
   h2 { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
-  .qr-wrap { display: flex; justify-content: center; background: var(--soft); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .qr-wrap { display: flex; justify-content: center; align-items: center; min-height: 202px; background: var(--soft); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
   .qr-wrap svg { width: 170px; height: 170px; display: block; }
+  .qr-ph { color: var(--muted); font-size: 13px; font-weight: 700; }
   .hint { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 10px 0 0; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
   .row:first-of-type { border-top: 0; padding-top: 0; }
@@ -112,12 +113,12 @@ export function renderStatusPage(origin: string, initialKey: string): string {
 
   <div class="card">
     <h2>Kunci pasangan</h2>
-    <div class="qr-wrap" role="img" aria-label="QR kunci pasangan">${qrSvg}</div>
+    <div class="qr-wrap" role="img" aria-label="QR kunci pasangan"><span class="qr-ph">memuat…</span></div>
     <div class="endpoint">
-      <code id="key">${escapeHtml(initialKey)}</code>
+      <code id="key">…</code>
       <button id="copy-key" type="button">Salin</button>
     </div>
-    <p class="hint">Kunci berganti otomatis tiap 10 detik — scan langsung lalu hubungkan app. Di app SIMRelay: <b>Koneksi → Pindai QR</b>.</p>
+    <p class="hint">Kunci <b>unik per halaman ini</b> dan berganti otomatis tiap 10 detik — scan langsung lalu hubungkan app. Di app SIMRelay: <b>Koneksi → Pindai QR</b>.</p>
   </div>
 
   <div class="card">
@@ -185,10 +186,15 @@ export function renderStatusPage(origin: string, initialKey: string): string {
   const qrWrap = document.querySelector(".qr-wrap");
   const keyText = document.getElementById("key");
   const WINDOW_MS = 10000;
+  // Sesi unik per tab halaman: dua browser menampilkan kunci yang berbeda.
+  const sid = (() => {
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  })();
 
   async function refreshKey() {
     try {
-      const res = await fetch("/v1/key", { cache: "no-store" });
+      const res = await fetch("/v1/key?sid=" + sid, { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
       qrWrap.innerHTML = data.svg;
@@ -196,6 +202,7 @@ export function renderStatusPage(origin: string, initialKey: string): string {
     } catch {} // pertahankan QR terakhir saat gagal sesaat
   }
 
+  refreshKey(); // QR pertama secepatnya, tidak menunggu batas jendela
   // Segarkan tepat setelah batas jendela 10 detik, lalu tetap sejajar.
   (function scheduleKey() {
     setTimeout(async () => {

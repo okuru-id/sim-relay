@@ -8,21 +8,23 @@ export interface Env {
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const FORWARDED = new Set(["event", "ack"]);
 const WINDOW_MS = 10_000; // kunci pasangan bergilir tiap 10 detik
+const SESSION_TTL_MS = 30_000; // sesi halaman mati bila halaman tidak lagi meminta kunci
+const SID_RE = /^[0-9a-f]{16,64}$/;
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
 
-    // Halaman status sederhana (QR kunci + info) + health & kunci bergilir untuk UI.
+    // Halaman status sederhana (QR kunci dirender oleh JS via /v1/key) + health.
     if (req.method === "GET" && url.pathname === "/") {
-      const pairKey = await currentKey(env.PAIR.getByName("pair"));
-      if (!pairKey) return new Response("relay key unavailable", { status: 500 });
-      return new Response(renderStatusPage(url.origin, pairKey), {
+      return new Response(renderStatusPage(url.origin), {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
       });
     }
     if (req.method === "GET" && url.pathname === "/v1/key") {
-      const pairKey = await currentKey(env.PAIR.getByName("pair"));
+      const sid = (url.searchParams.get("sid") ?? "").toLowerCase();
+      if (!SID_RE.test(sid)) return new Response("bad sid", { status: 400 });
+      const pairKey = await sessionKey(env.PAIR.getByName("pair"), sid);
       if (!pairKey) return new Response("relay key unavailable", { status: 500 });
       return Response.json({ key: pairKey, svg: keyQrSvg(pairKey) }, { headers: { "cache-control": "no-store" } });
     }
@@ -35,13 +37,11 @@ export default {
 
     // One pair per deployment, so one DO instance.
     const stub = env.PAIR.getByName("pair");
-    const seed = await seedOf(stub);
-    if (!seed) return new Response("relay key unavailable", { status: 500 });
 
     const deviceId = req.headers.get("x-device-id");
     const key = req.headers.get("x-key");
     if (!deviceId || !key) return new Response("unauthorized", { status: 401 });
-    if (!(await acceptKey(key, seed))) return new Response("unauthorized", { status: 401 });
+    if (!(await acceptKey(stub, key))) return new Response("unauthorized", { status: 401 });
 
     const fwd = new Request(req);
     fwd.headers.set("x-device-id", deviceId);
@@ -51,48 +51,38 @@ export default {
 
 /**
  * Headers: x-device-id (pengenal perangkat, untuk tagging socket di DO) dan
- * x-key (kunci bergilir hex-32 dari QR di halaman "/"; valid 2 jendela).
+ * x-key (kunci bergilir hex-32 dari QR salah satu sesi halaman aktif; valid
+ * untuk jendela berjalan atau satu sebelumnya).
  */
-async function seedOf(stub: DurableObjectStub<Pair>): Promise<string | null> {
+
+/** Kunci jendela berjalan untuk sesi halaman (sid); sekaligus menjaga sesi tetap aktif. */
+async function sessionKey(stub: DurableObjectStub<Pair>, sid: string): Promise<string | null> {
   try {
-    const res = await stub.fetch(new Request("https://pair.internal/internal/seed"));
+    const res = await stub.fetch(new Request("https://pair.internal/internal/derive?sid=" + sid));
     if (!res.ok) return null;
-    const { seed } = (await res.json()) as { seed?: string };
-    return seed ?? null;
+    const { key } = (await res.json()) as { key?: string };
+    return key ?? null;
   } catch {
     return null;
   }
 }
 
-/** Kunci jendela waktu berjalan, ditampilkan sebagai QR. */
-async function currentKey(stub: DurableObjectStub<Pair>): Promise<string | null> {
-  const seed = await seedOf(stub);
-  return seed ? windowKey(seed, Math.floor(Date.now() / WINDOW_MS)) : null;
-}
-
-/** hex-32 = 16 byte pertama dari SHA-256(seed:windowIndex). */
-function windowKey(seed: string, win: number): Promise<string> {
-  const data = new TextEncoder().encode(`${seed}:${win}`);
-  return crypto.subtle
-    .digest("SHA-256", data)
-    .then((digest) => Array.from(new Uint8Array(digest).subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join(""));
-}
-
-/** Terima kunci jendela berjalan atau satu jendela sebelumnya (jeda scan→connect). */
-async function acceptKey(key: string, seed: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const given = await crypto.subtle.digest("SHA-256", enc.encode(key));
-  const win = Math.floor(Date.now() / WINDOW_MS);
-  for (const w of [win, win - 1]) {
-    const derived = await windowKey(seed, w);
-    const want = await crypto.subtle.digest("SHA-256", enc.encode(derived));
-    if (crypto.subtle.timingSafeEqual(given, want)) return true;
+/** Terima kunci bila ada sesi halaman aktif yang cocok. */
+async function acceptKey(stub: DurableObjectStub<Pair>, key: string): Promise<boolean> {
+  try {
+    const res = await stub.fetch(new Request("https://pair.internal/internal/accept", { method: "POST", body: key }));
+    if (!res.ok) return false;
+    const { ok } = (await res.json()) as { ok?: boolean };
+    return ok === true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
-/** Live relay between the two devices. Only persisted data: the key seed. */
+/** Live relay between the two devices. Persisted data: the key seed only; active page sessions live in memory. */
 export class Pair extends DurableObject<Env> {
+  /** Sesi halaman aktif (sid → terakhir meminta kunci), memory only. */
+  private sessions = new Map<string, number>();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Answered by the runtime without waking the DO.
@@ -108,10 +98,31 @@ export class Pair extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
-    if (new URL(req.url).pathname === "/internal/seed") {
-      return Response.json({ seed: await this.ctx.storage.get<string>("seed") });
+    const url = new URL(req.url);
+    if (url.pathname === "/internal/derive") {
+      const sid = (url.searchParams.get("sid") ?? "").toLowerCase();
+      if (!SID_RE.test(sid)) return new Response("bad sid", { status: 400 });
+      this.pruneSessions();
+      this.sessions.set(sid, Date.now());
+      return Response.json({ key: await this.windowKey(sid, Math.floor(Date.now() / WINDOW_MS)) });
     }
-    const me = req.headers.get("x-device-id")!;
+    if (url.pathname === "/internal/accept") {
+      const presented = await req.text();
+      this.pruneSessions();
+      const win = Math.floor(Date.now() / WINDOW_MS);
+      let ok = false;
+      for (const sid of this.sessions.keys()) {
+        for (const w of [win, win - 1]) {
+          if (await this.sameKey(presented, await this.windowKey(sid, w))) {
+            ok = true;
+            break;
+          }
+        }
+        if (ok) break;
+      }
+      return Response.json({ ok });
+    }
+    const me = req.headers.get("x-device-id")!;;
     // Replace any older socket of the same device.
     for (const old of this.ctx.getWebSockets(me)) old.close(4000, "replaced");
 
@@ -154,6 +165,30 @@ export class Pair extends DurableObject<Env> {
 
   private peerSocket(me: string): WebSocket | undefined {
     return this.ctx.getWebSockets().find((s) => this.ctx.getTags(s)[0] !== me && s.readyState === WebSocket.OPEN);
+  }
+
+  private pruneSessions() {
+    const now = Date.now();
+    for (const [sid, touched] of this.sessions) {
+      if (now - touched > SESSION_TTL_MS) this.sessions.delete(sid);
+    }
+  }
+
+  /** hex-32 = 16 byte pertama dari SHA-256(seed:sid:windowIndex). */
+  private async windowKey(sid: string, win: number): Promise<string> {
+    const seed = (await this.ctx.storage.get<string>("seed")) ?? "";
+    const data = new TextEncoder().encode(`${seed}:${sid}:${win}`);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(digest).subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  private async sameKey(presented: string, derived: string): Promise<boolean> {
+    const enc = new TextEncoder();
+    const [a, b] = await Promise.all([
+      crypto.subtle.digest("SHA-256", enc.encode(presented)),
+      crypto.subtle.digest("SHA-256", enc.encode(derived)),
+    ]);
+    return crypto.subtle.timingSafeEqual(a, b);
   }
 }
 
