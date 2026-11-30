@@ -253,18 +253,20 @@ fn set_autostart(on: bool) -> Result<(), String> {
     }
 }
 
+#[cfg(desktop)]
+fn show(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 /// Tray icon (desktop): click or "Buka" shows the window, "Keluar" really quits.
 #[cfg(desktop)]
 fn tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    fn show(app: &tauri::AppHandle) {
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
-    }
     let open = MenuItem::with_id(app, "open", "Buka SIMRelay", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
     TrayIconBuilder::with_id("main")
@@ -289,6 +291,14 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    // Must be the first plugin: a second launch shows the running instance (which may be hidden in
+    // the tray) and exits before it opens a window or the relay. Autostart's --hidden stays hidden.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        if !args.iter().any(|a| a == "--hidden") {
+            show(app);
+        }
+    }));
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     builder
